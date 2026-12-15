@@ -1,0 +1,13 @@
+# Python / Django
+backend/.venv/
+__pycache__/
+*.pyc
+backend/db.sqlite3
+backend/staticfiles/
+
+# Kotlin / Android / Gradle
+.gradle/
+build/
+*.iml
+.idea/
+local.properties
