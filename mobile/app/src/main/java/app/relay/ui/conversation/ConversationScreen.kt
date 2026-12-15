@@ -215,7 +215,7 @@ private fun MessageBubble(message: MessagePreview, onRetry: () -> Unit) {
                 if (outgoing) {
                     Spacer(Modifier.width(4.dp))
                     when {
-                        message.failed -> Icon(ErrorIcon, contentDescription = "Failed", tint = Error, modifier = Modifier.size(16.dp))
+                        message.failed -> Icon(Icons.Filled.ErrorIcon, contentDescription = "Failed", tint = Error, modifier = Modifier.size(16.dp))
                         message.read -> Icon(Icons.Filled.DoneAll, contentDescription = "Read", tint = Success, modifier = Modifier.size(16.dp))
                         else -> Icon(Icons.Filled.DoneAll, contentDescription = "Sent", tint = Background, modifier = Modifier.size(16.dp))
                     }
