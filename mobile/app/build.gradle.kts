@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "app.relay"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "app.relay"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
     }
@@ -23,10 +23,17 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        // libsignal-android needs core library desugaring on minSdk 26.
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
         jvmTarget = "17"
+        // Material 3 top app bar and related APIs are still marked experimental in this BOM.
+        freeCompilerArgs += listOf(
+            "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api",
+            "-opt-in=androidx.compose.material.ExperimentalMaterialApi",
+        )
     }
 }
 
@@ -37,6 +44,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.activity:activity-compose:1.9.3")
+
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 
     // Signal Protocol for end-to-end encryption. Version checked against Maven Central.
     implementation("org.signal:libsignal-android:0.63.0")
