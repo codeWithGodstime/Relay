@@ -1,0 +1,88 @@
+from django.contrib.auth import get_user_model
+from rest_framework import serializers
+
+from .models import Conversation, Message
+from .phone import normalize_ng_phone
+
+User = get_user_model()
+
+
+class RegisterSerializer(serializers.Serializer):
+    phone = serializers.CharField()
+    name = serializers.CharField(max_length=150)
+    password = serializers.CharField(write_only=True, min_length=8)
+
+    def validate_phone(self, value):
+        try:
+            phone = normalize_ng_phone(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
+        if User.objects.filter(username=phone).exists():
+            raise serializers.ValidationError("This number already has an account.")
+        return phone
+
+    def create(self, validated):
+        return User.objects.create_user(
+            username=validated["phone"],
+            password=validated["password"],
+            first_name=validated["name"],
+        )
+
+
+class UserSerializer(serializers.ModelSerializer):
+    phone = serializers.CharField(source="username")
+    name = serializers.CharField(source="first_name")
+
+    class Meta:
+        model = User
+        fields = ["id", "phone", "name"]
+
+
+class ConversationSerializer(serializers.ModelSerializer):
+    participants = UserSerializer(many=True, read_only=True)
+
+    class Meta:
+        model = Conversation
+        fields = ["id", "is_group", "title", "participants", "created_at"]
+        read_only_fields = ["id", "created_at"]
+
+
+class StartConversationSerializer(serializers.Serializer):
+    phones = serializers.ListField(child=serializers.CharField(), min_length=1, max_length=50)
+    title = serializers.CharField(max_length=120, required=False, allow_blank=True)
+
+    def validate_phones(self, values):
+        normalized = []
+        for raw in values:
+            try:
+                normalized.append(normalize_ng_phone(raw))
+            except ValueError as exc:
+                raise serializers.ValidationError(str(exc))
+        return list(dict.fromkeys(normalized))
+
+    def validate(self, attrs):
+        request_user = self.context["request"].user
+        attrs["users"] = list(User.objects.filter(username__in=attrs["phones"]))
+        found = {u.username for u in attrs["users"]}
+        missing = [p for p in attrs["phones"] if p not in found and p != request_user.username]
+        if missing:
+            raise serializers.ValidationError({"phones": f"Not on Relay: {', '.join(missing)}"})
+        return attrs
+
+
+class MessageSerializer(serializers.ModelSerializer):
+    sender = UserSerializer(read_only=True)
+    reply_to = serializers.PrimaryKeyRelatedField(
+        queryset=Message.objects.all(), required=False, allow_null=True
+    )
+
+    class Meta:
+        model = Message
+        fields = ["id", "conversation", "sender", "ciphertext", "reply_to", "created_at"]
+        read_only_fields = ["id", "conversation", "sender", "created_at"]
+
+    def validate_reply_to(self, value):
+        conversation = self.context["conversation"]
+        if value is not None and value.conversation_id != conversation.id:
+            raise serializers.ValidationError("Reply target is in another conversation.")
+        return value
