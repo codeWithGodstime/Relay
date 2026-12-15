@@ -4,13 +4,36 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Current state
 
-The repo contains only `design/relay-design-system.md` (the Relay design system, tokens, screen list, and Stitch prompt). No application code, no git repository, and no build tooling exist yet. Everything below under "Planned architecture" is the intended design, not something already built. Update this file once the scaffold lands.
+Git repo at the root. Scaffolded so far:
+
+- `backend/`: Django project with split settings, SQLite3, DRF basic auth, and the `chat` app (register, `me`, conversations, messages). Migrations for `chat` exist.
+- `mobile/`: Gradle/Kotlin/Compose skeleton with libsignal-android 0.63.0 and Relay colour tokens. No Gradle wrapper yet and it has not been built (no JDK or Gradle on this machine).
+- `design/relay-design-system.md`: design source of truth.
+
+Tests are intentionally not written for either app (user decision).
+
+## Commands
+
+Backend (run from `backend/`, Windows venv at `.venv`):
+
+- Setup: `python -m venv .venv` then `.venv\Scripts\python -m pip install -r requirements.txt`
+- Run dev server: `.venv\Scripts\python manage.py runserver` (defaults to `config.settings.local`)
+- Migrate: `.venv\Scripts\python manage.py migrate`
+- Check: `.venv\Scripts\python manage.py check`
+- Production settings need `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS`, and select with `DJANGO_SETTINGS_MODULE=config.settings.production`.
+
+## Backend structure
+
+- `config/settings/{base,local,production}.py`: `local` and `production` both import `base`.
+- `chat/phone.py`: the only place phone numbers are normalized to `+234` form.
+- Server stores libsignal ciphertext only (`Message.ciphertext`). It does not parse message content.
+- API is under `/api/`. Basic auth on every endpoint except `register/`.
 
 ## Product
 
 Relay is a 1:1 and group messaging app for Nigerian mobile numbers (+234) only. Phone numbers are the identity. Auth is basic auth for the MVP, with a one-time code step in the design (see the design doc's Verify code screen). Messages are end-to-end encrypted with libsignal.
 
-## Planned architecture
+## Architecture
 
 Monorepo with two apps:
 
