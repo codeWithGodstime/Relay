@@ -1,0 +1,131 @@
+package app.relay.data
+
+import android.content.Context
+import app.relay.data.api.ApiConversation
+import app.relay.data.api.ApiMessage
+import app.relay.data.api.ApiUser
+import app.relay.data.api.RelayApi
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/**
+ * Blocking calls to the backend, mapped to UI previews. Call from a background dispatcher.
+ */
+class RelayRepository(context: Context) {
+    private val session = SessionStore(context.applicationContext)
+    private val api = RelayApi(credentials = { session.credentials() })
+
+    val isSignedIn: Boolean get() = session.isSignedIn
+    val myUserId: Long get() = session.userId
+    val myName: String get() = session.name
+    val myPhone: String get() = session.phone
+
+    /** Signs in by checking the phone and password against `me/`. Stores them only on success. */
+    fun signIn(phone: String, password: String): ApiUser {
+        session.saveCredentials(phone, password)
+        try {
+            val me = api.me()
+            session.userId = me.id
+            session.name = me.name
+            session.phone = me.phone
+            return me
+        } catch (e: Exception) {
+            session.clear()
+            throw e
+        }
+    }
+
+    /** Creates the account, then signs in with it. */
+    fun register(phone: String, name: String, password: String) {
+        api.register(phone, name, password)
+        signIn(phone, password)
+    }
+
+    fun signOut() = session.clear()
+
+    /** Conversations, each with its latest message as the preview. */
+    fun loadChats(conversations: List<ApiConversation>): List<ChatPreview> =
+        conversations.map { conversation ->
+            val last = api.messages(conversation.id).lastOrNull()
+            val others = conversation.others()
+            ChatPreview(
+                conversationId = conversation.id,
+                name = conversationName(conversation),
+                initials = initialsOf(conversationName(conversation)),
+                preview = last?.let { MessageEnvelope.open(it.ciphertext) }.orEmpty(),
+                time = last?.let { formatTime(it.createdAt) } ?: formatTime(conversation.createdAt),
+                unread = 0,
+                phone = if (conversation.isGroup) "" else others.firstOrNull()?.phone.orEmpty(),
+            )
+        }
+
+    /** Raw conversations, fetched once so the chats and contacts screens share them. */
+    fun loadConversations(): List<ApiConversation> = api.conversations()
+
+    /** People from 1:1 conversations, de-duplicated by phone. */
+    fun contactsFrom(conversations: List<ApiConversation>): List<ContactPreview> =
+        conversations
+            .filter { !it.isGroup }
+            .mapNotNull { it.others().firstOrNull() }
+            .distinctBy { it.phone }
+            .map { ContactPreview(it.name, initialsOf(it.name), formatNgPhone(it.phone)) }
+
+    /** Finds an existing 1:1 conversation with [phone], or starts one. */
+    fun openDirect(phone: String, conversations: List<ApiConversation>): ChatPreview {
+        val existing = conversations.firstOrNull { c ->
+            !c.isGroup && c.others().any { it.phone == phone }
+        }
+        val conversation = existing ?: api.startConversation(listOf(phone))
+        val name = conversationName(conversation)
+        return ChatPreview(
+            conversationId = conversation.id,
+            name = name,
+            initials = initialsOf(name),
+            preview = "",
+            time = "",
+            unread = 0,
+            phone = phone,
+        )
+    }
+
+    fun loadMessages(conversationId: Long): List<MessagePreview> =
+        api.messages(conversationId).map { it.toPreview() }
+
+    /** Posts [text] and returns the saved message. Throws [app.relay.data.api.ApiException] on failure. */
+    fun send(conversationId: Long, text: String): MessagePreview =
+        api.sendMessage(conversationId, MessageEnvelope.seal(text)).toPreview()
+
+    private fun ApiMessage.toPreview(): MessagePreview = MessagePreview(
+        id = id,
+        text = MessageEnvelope.open(ciphertext) ?: "[Unreadable message]",
+        outgoing = sender.id == myUserId,
+        time = formatTime(createdAt),
+        read = false,
+    )
+
+    private fun ApiConversation.others(): List<ApiUser> =
+        participants.filter { it.id != myUserId }
+
+    private fun conversationName(conversation: ApiConversation): String {
+        if (conversation.title.isNotBlank()) return conversation.title
+        val names = conversation.others().map { it.name }
+        return names.joinToString(", ").ifEmpty { "Just you" }
+    }
+
+    private companion object {
+        val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
+        val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+
+        /** Local time of day for today, otherwise the date. */
+        fun formatTime(iso: String): String = try {
+            val local = OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.systemDefault())
+            if (local.toLocalDate() == LocalDate.now()) local.format(TIME)
+            else local.format(DATE)
+        } catch (e: Exception) {
+            ""
+        }
+    }
+}

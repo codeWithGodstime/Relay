@@ -41,6 +41,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.relay.data.ContactPreview
+import app.relay.data.formatNgPhone
+import app.relay.data.normalizeNgPhone
 import app.relay.ui.common.EmptyState
 import app.relay.ui.common.InitialsAvatar
 import app.relay.ui.common.RelayPrimaryButton
@@ -62,6 +64,8 @@ fun ContactsScreen(
     query: String,
     onQueryChange: (String) -> Unit,
     onOpenContact: (ContactPreview) -> Unit,
+    /** Starts or opens a chat with a typed number, passed in +234 (E.164) form. */
+    onMessageNumber: (String) -> Unit,
     onInviteBySms: () -> Unit,
     onInviteFriends: () -> Unit,
     onAllowAccess: () -> Unit,
@@ -70,6 +74,9 @@ fun ContactsScreen(
     val matches = contacts.filter {
         query.isBlank() || it.name.contains(query, ignoreCase = true) || it.phone.contains(query)
     }
+    // A typed valid number that is not already a contact can start a chat directly.
+    val typedNumber = normalizeNgPhone(query.trim())
+    val showNumberRow = typedNumber != null && contacts.none { normalizeNgPhone(it.phone) == typedNumber }
 
     Scaffold(
         containerColor = Background,
@@ -85,7 +92,7 @@ fun ContactsScreen(
         bottomBar = bottomBar,
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
-            if (state == ContactsState.Populated || state == ContactsState.Loading) {
+            if (state != ContactsState.NoPermission) {
                 OutlinedTextField(
                     value = query,
                     onValueChange = onQueryChange,
@@ -95,6 +102,13 @@ fun ContactsScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 )
+                Spacer(Modifier.height(16.dp))
+            }
+
+            if (showNumberRow && typedNumber != null &&
+                (state == ContactsState.Populated || state == ContactsState.Empty)
+            ) {
+                NumberRow(number = typedNumber, onClick = { onMessageNumber(typedNumber) })
                 Spacer(Modifier.height(16.dp))
             }
 
@@ -164,6 +178,33 @@ private fun ContactRow(contact: ContactPreview, onClick: () -> Unit) {
             Text(contact.phone, color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp)
         }
         Icon(Icons.Filled.Chat, contentDescription = "Message ${contact.name}", tint = TextMuted)
+    }
+}
+
+@Composable
+private fun NumberRow(number: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Border, RoundedCornerShape(16.dp))
+            .background(Surface, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .background(PrimarySoft, androidx.compose.foundation.shape.CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Filled.Chat, contentDescription = null, tint = Primary)
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(formatNgPhone(number), color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("Start a chat with this number", color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp)
+        }
     }
 }
 

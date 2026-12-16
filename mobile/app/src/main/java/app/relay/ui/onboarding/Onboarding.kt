@@ -33,10 +33,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import app.relay.data.initialsOf
 import app.relay.data.normalizeNgPhone
 import app.relay.ui.common.InitialsAvatar
 import app.relay.ui.common.RelayPrimaryButton
@@ -245,19 +247,22 @@ fun VerifyCodeScreen(
     }
 }
 
-/** Profile setup. Name is required; the avatar shows initials only (no upload). */
+/**
+ * Profile setup. Name is required; the avatar shows initials only (no upload).
+ * The password is what the backend uses for Basic auth, so it must be at least 8 characters.
+ */
 @Composable
-fun ProfileSetupScreen(onBack: () -> Unit, onContinue: (String) -> Unit, saving: Boolean = false) {
+fun ProfileSetupScreen(
+    onBack: () -> Unit,
+    onContinue: (name: String, password: String) -> Unit,
+    saving: Boolean = false,
+    error: String? = null,
+) {
     var name by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var nameRequired by remember { mutableStateOf(false) }
-    val initials = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        .let { parts ->
-            when {
-                parts.isEmpty() -> "?"
-                parts.size >= 2 -> "${parts.first().first()}${parts.last().first()}".uppercase()
-                else -> parts.first().take(2).uppercase()
-            }
-        }
+    var passwordShort by remember { mutableStateOf(false) }
+    val initials = initialsOf(name)
 
     ScreenFrame(onBack = onBack) {
         Text("Set up your profile", color = TextPrimary, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
@@ -300,12 +305,99 @@ fun ProfileSetupScreen(onBack: () -> Unit, onContinue: (String) -> Unit, saving:
             Text("Please enter your name", color = Error, fontSize = 12.sp, lineHeight = 16.sp)
         }
         Spacer(Modifier.height(24.dp))
+        Text("Password", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Spacer(Modifier.height(8.dp))
+        TextField(
+            value = password,
+            onValueChange = {
+                password = it
+                passwordShort = false
+            },
+            placeholder = { Text("At least 8 characters", color = TextMuted) },
+            singleLine = true,
+            isError = passwordShort,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            shape = RoundedCornerShape(12.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Surface,
+                unfocusedContainerColor = Surface,
+                errorContainerColor = Surface,
+                focusedIndicatorColor = Primary,
+                unfocusedIndicatorColor = Border,
+                errorIndicatorColor = Error,
+            ),
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        )
+        if (passwordShort) {
+            Spacer(Modifier.height(8.dp))
+            Text("Use at least 8 characters", color = Error, fontSize = 12.sp, lineHeight = 16.sp)
+        }
+        if (error != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(error, color = Error, fontSize = 12.sp, lineHeight = 16.sp)
+        }
+        Spacer(Modifier.height(24.dp))
         RelayPrimaryButton(
             text = "Continue",
             loading = saving,
             onClick = {
-                if (name.isBlank()) nameRequired = true else onContinue(name.trim())
+                when {
+                    name.isBlank() -> nameRequired = true
+                    password.length < 8 -> passwordShort = true
+                    else -> onContinue(name.trim(), password)
+                }
             },
+        )
+    }
+}
+
+/** Login for existing accounts: the password for the number entered on the Phone screen. */
+@Composable
+fun PasswordLoginScreen(
+    phoneE164: String,
+    onBack: () -> Unit,
+    onSignIn: (password: String) -> Unit,
+    signingIn: Boolean = false,
+    error: String? = null,
+) {
+    var password by remember { mutableStateOf("") }
+    val masked = phoneE164.let { p -> if (p.length == 14) "${p.substring(0, 7)} *** ${p.substring(10)}" else p }
+
+    ScreenFrame(onBack = onBack) {
+        Text("Enter your password", color = TextPrimary, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(8.dp))
+        Text("For $masked", color = TextMuted, fontSize = 16.sp, lineHeight = 24.sp)
+        Spacer(Modifier.height(32.dp))
+        TextField(
+            value = password,
+            onValueChange = { password = it },
+            placeholder = { Text("Password", color = TextMuted) },
+            singleLine = true,
+            isError = error != null,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            shape = RoundedCornerShape(12.dp),
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = Surface,
+                unfocusedContainerColor = Surface,
+                errorContainerColor = Surface,
+                focusedIndicatorColor = Primary,
+                unfocusedIndicatorColor = Border,
+                errorIndicatorColor = Error,
+            ),
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        )
+        if (error != null) {
+            Spacer(Modifier.height(12.dp))
+            Text(error, color = Error, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
+        }
+        Spacer(Modifier.height(24.dp))
+        RelayPrimaryButton(
+            text = "Log in",
+            enabled = password.isNotEmpty(),
+            loading = signingIn,
+            onClick = { onSignIn(password) },
         )
     }
 }

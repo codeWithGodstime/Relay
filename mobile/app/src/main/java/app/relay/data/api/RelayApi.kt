@@ -1,0 +1,156 @@
+package app.relay.data.api
+
+import android.util.Base64
+import app.relay.BuildConfig
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/** A reply from the server that is not a success, or no reply at all. */
+class ApiException(val code: Int, message: String) : Exception(message)
+
+/** The server's user shape: `{id, phone, name}`. */
+data class ApiUser(val id: Long, val phone: String, val name: String)
+
+data class ApiConversation(
+    val id: Long,
+    val isGroup: Boolean,
+    val title: String,
+    val participants: List<ApiUser>,
+    val createdAt: String,
+)
+
+data class ApiMessage(
+    val id: Long,
+    val conversationId: Long,
+    val sender: ApiUser,
+    val ciphertext: String,
+    val replyTo: Long?,
+    val createdAt: String,
+)
+
+/**
+ * Thin client for `backend/chat`. Every call except [register] sends HTTP Basic auth
+ * with the phone number and password. All calls block, so run them off the main thread.
+ */
+class RelayApi(
+    private val baseUrl: String = BuildConfig.API_BASE_URL,
+    private val credentials: () -> Pair<String, String>?,
+) {
+
+    fun register(phone: String, name: String, password: String): ApiUser {
+        val body = JSONObject()
+            .put("phone", phone)
+            .put("name", name)
+            .put("password", password)
+        return parseUser(request("POST", "register/", body, auth = false))
+    }
+
+    fun me(): ApiUser = parseUser(request("GET", "me/"))
+
+    fun conversations(): List<ApiConversation> {
+        val array = JSONArray(request("GET", "conversations/"))
+        return List(array.length()) { parseConversation(array.getJSONObject(it)) }
+    }
+
+    /** Starts a conversation with the given numbers. The caller is added automatically. */
+    fun startConversation(phones: List<String>, title: String = ""): ApiConversation {
+        val body = JSONObject()
+            .put("phones", JSONArray(phones))
+            .put("title", title)
+        return parseConversation(JSONObject(request("POST", "conversations/", body)))
+    }
+
+    fun messages(conversationId: Long): List<ApiMessage> {
+        val array = JSONArray(request("GET", "conversations/$conversationId/messages/"))
+        return List(array.length()) { parseMessage(array.getJSONObject(it)) }
+    }
+
+    fun sendMessage(conversationId: Long, ciphertext: String): ApiMessage {
+        val body = JSONObject().put("ciphertext", ciphertext)
+        return parseMessage(JSONObject(request("POST", "conversations/$conversationId/messages/", body)))
+    }
+
+    private fun request(
+        method: String,
+        path: String,
+        body: JSONObject? = null,
+        auth: Boolean = true,
+    ): String {
+        val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            connectTimeout = 10_000
+            readTimeout = 15_000
+            setRequestProperty("Accept", "application/json")
+            if (auth) {
+                val (phone, password) = credentials()
+                    ?: throw ApiException(401, "Not signed in")
+                val token = Base64.encodeToString("$phone:$password".toByteArray(), Base64.NO_WRAP)
+                setRequestProperty("Authorization", "Basic $token")
+            }
+        }
+        try {
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.outputStream.use { it.write(body.toString().toByteArray()) }
+            }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            if (status !in 200..299) throw ApiException(status, errorMessage(text, status))
+            return text
+        } catch (e: IOException) {
+            throw ApiException(0, "Can't reach Relay. Check your connection.")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** DRF errors are JSON: `{"detail": "..."}` or `{"field": ["msg"]}`. Show the first message. */
+    private fun errorMessage(text: String, status: Int): String {
+        return try {
+            val json = JSONObject(text)
+            when {
+                json.has("detail") -> json.getString("detail")
+                else -> {
+                    val key = json.keys().asSequence().firstOrNull() ?: return "Request failed ($status)"
+                    val value = json.get(key)
+                    if (value is JSONArray && value.length() > 0) value.getString(0) else value.toString()
+                }
+            }
+        } catch (e: Exception) {
+            "Request failed ($status)"
+        }
+    }
+
+    private fun parseUser(text: String): ApiUser = parseUser(JSONObject(text))
+
+    private fun parseUser(json: JSONObject) = ApiUser(
+        id = json.getLong("id"),
+        phone = json.getString("phone"),
+        name = json.getString("name"),
+    )
+
+    private fun parseConversation(json: JSONObject): ApiConversation {
+        val participants = json.getJSONArray("participants")
+        return ApiConversation(
+            id = json.getLong("id"),
+            isGroup = json.getBoolean("is_group"),
+            title = json.optString("title", ""),
+            participants = List(participants.length()) { parseUser(participants.getJSONObject(it)) },
+            createdAt = json.getString("created_at"),
+        )
+    }
+
+    private fun parseMessage(json: JSONObject) = ApiMessage(
+        id = json.getLong("id"),
+        conversationId = json.getLong("conversation"),
+        sender = parseUser(json.getJSONObject("sender")),
+        ciphertext = json.getString("ciphertext"),
+        replyTo = if (json.isNull("reply_to")) null else json.getLong("reply_to"),
+        createdAt = json.getString("created_at"),
+    )
+}

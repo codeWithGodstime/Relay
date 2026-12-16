@@ -14,10 +14,15 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+
+        // Backend base URL. 10.0.2.2 is the Android emulator's alias for the host machine.
+        // Release builds must point at the HTTPS production host.
+        buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8000/api/\"")
     }
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     compileOptions {
