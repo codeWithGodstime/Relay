@@ -16,7 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Help
+import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
@@ -88,7 +88,7 @@ fun SettingsScreen(
                 SettingsRow(Icons.Filled.Person, "Account") { onOpenRow("Account") }
                 SettingsRow(Icons.Filled.Notifications, "Notifications") { onOpenRow("Notifications") }
                 SettingsRow(Icons.Filled.Lock, "Privacy") { onOpenRow("Privacy") }
-                SettingsRow(Icons.Filled.Help, "Help") { onOpenRow("Help") }
+                SettingsRow(Icons.AutoMirrored.Filled.Help, "Help") { onOpenRow("Help") }
             }
 
             Spacer(Modifier.weight(1f))

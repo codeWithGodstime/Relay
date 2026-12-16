@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -32,7 +32,7 @@ import app.relay.ui.theme.TextMuted
 import app.relay.ui.theme.TextPrimary
 
 enum class MainTab(val label: String, val icon: ImageVector) {
-    Chats("Chats", Icons.Filled.Chat),
+    Chats("Chats", Icons.AutoMirrored.Filled.Chat),
     Contacts("Contacts", Icons.Filled.Contacts),
     Settings("Settings", Icons.Filled.Settings),
 }

@@ -18,7 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sms
@@ -105,7 +105,7 @@ fun ContactsScreen(
                 Spacer(Modifier.height(16.dp))
             }
 
-            if (showNumberRow && typedNumber != null &&
+            if (showNumberRow &&
                 (state == ContactsState.Populated || state == ContactsState.Empty)
             ) {
                 NumberRow(number = typedNumber, onClick = { onMessageNumber(typedNumber) })
@@ -177,7 +177,7 @@ private fun ContactRow(contact: ContactPreview, onClick: () -> Unit) {
             )
             Text(contact.phone, color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp)
         }
-        Icon(Icons.Filled.Chat, contentDescription = "Message ${contact.name}", tint = TextMuted)
+        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "Message ${contact.name}", tint = TextMuted)
     }
 }
 
@@ -198,7 +198,7 @@ private fun NumberRow(number: String, onClick: () -> Unit) {
                 .background(PrimarySoft, androidx.compose.foundation.shape.CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Filled.Chat, contentDescription = null, tint = Primary)
+            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = Primary)
         }
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {

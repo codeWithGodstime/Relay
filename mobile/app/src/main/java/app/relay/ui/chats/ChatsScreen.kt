@@ -26,7 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
@@ -90,7 +90,7 @@ fun ChatsScreen(
             when (state) {
                 ChatsState.Loading -> SkeletonRows()
                 ChatsState.Empty -> EmptyState(
-                    icon = Icons.Filled.Chat,
+                    icon = Icons.AutoMirrored.Filled.Chat,
                     title = "No chats yet",
                     body = "Start a conversation with someone in your contacts.",
                     actionLabel = "Find contacts",
