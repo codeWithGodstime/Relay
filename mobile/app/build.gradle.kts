@@ -47,6 +47,13 @@ dependencies {
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 
-    // Signal Protocol for end-to-end encryption. Version checked against Maven Central.
-    implementation("org.signal:libsignal-android:0.63.0")
+    // Signal Protocol for end-to-end encryption. 0.86.5 ships 16 KB-aligned native libs.
+    implementation("org.signal:libsignal-android:0.86.5")
+
+    // Pull in the 16 KB-aligned graphics-path release (transitive via Compose).
+    constraints {
+        implementation("androidx.graphics:graphics-path:1.1.0") {
+            because("1.1.0 ships 16 KB-aligned native libraries")
+        }
+    }
 }
