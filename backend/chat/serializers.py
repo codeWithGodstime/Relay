@@ -1,16 +1,40 @@
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
-from .models import Conversation, Message
+from .models import Conversation, Device, Message
 from .phone import normalize_ng_phone
 
 User = get_user_model()
+
+
+class DeviceModelField(serializers.CharField):
+    """A phone model name such as 'Samsung SM-A546E'. Trimmed, non-blank, max 120 chars."""
+
+    def __init__(self, **kwargs):
+        kwargs.setdefault("max_length", 120)
+        super().__init__(**kwargs)
+
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data).strip()
+        if not value:
+            raise serializers.ValidationError("This field may not be blank.")
+        return value
+
+
+class DeviceSerializer(serializers.ModelSerializer):
+    model = DeviceModelField()
+
+    class Meta:
+        model = Device
+        fields = ["id", "model", "created_at", "last_seen_at"]
+        read_only_fields = ["id", "created_at", "last_seen_at"]
 
 
 class RegisterSerializer(serializers.Serializer):
     phone = serializers.CharField()
     name = serializers.CharField(max_length=150)
     password = serializers.CharField(write_only=True, min_length=8)
+    device_model = DeviceModelField(required=False)
 
     def validate_phone(self, value):
         try:
@@ -22,11 +46,14 @@ class RegisterSerializer(serializers.Serializer):
         return phone
 
     def create(self, validated):
-        return User.objects.create_user(
+        user = User.objects.create_user(
             username=validated["phone"],
             password=validated["password"],
             first_name=validated["name"],
         )
+        if validated.get("device_model"):
+            Device.objects.create(user=user, model=validated["device_model"])
+        return user
 
 
 class UserSerializer(serializers.ModelSerializer):

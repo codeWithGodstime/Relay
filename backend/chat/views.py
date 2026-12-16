@@ -4,9 +4,10 @@ from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from .models import Conversation, Message
+from .models import Conversation, Device, Message
 from .serializers import (
     ConversationSerializer,
+    DeviceSerializer,
     MessageSerializer,
     RegisterSerializer,
     StartConversationSerializer,
@@ -33,6 +34,30 @@ class MeView(generics.RetrieveAPIView):
 
     def get_object(self):
         return self.request.user
+
+
+class DeviceListView(generics.ListCreateAPIView):
+    """
+    GET lists the phone models on my account. POST records a model: the first
+    POST creates it (201), and repeating the same model only refreshes last_seen_at (200).
+    """
+
+    serializer_class = DeviceSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return Device.objects.filter(user=self.request.user)
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        device, created = Device.objects.get_or_create(
+            user=request.user, model=serializer.validated_data["model"]
+        )
+        if not created:
+            device.save(update_fields=["last_seen_at"])
+        code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+        return Response(DeviceSerializer(device).data, status=code)
 
 
 class ConversationListView(generics.ListCreateAPIView):

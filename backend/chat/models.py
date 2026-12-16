@@ -17,6 +17,25 @@ class Conversation(models.Model):
         ordering = ["-created_at"]
 
 
+class Device(models.Model):
+    """
+    A phone model an account has used. Stored per account, one row per model name,
+    so re-registering the same model only refreshes `last_seen_at`.
+    """
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="devices")
+    model = models.CharField(max_length=120)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_seen_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-last_seen_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["user", "model"], name="unique_device_model_per_user")]
+
+    def __str__(self):
+        return f"{self.user} - {self.model}"
+
+
 class Message(models.Model):
     """
     The server stores only libsignal ciphertext (base64 envelope) and never
