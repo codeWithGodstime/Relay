@@ -157,8 +157,10 @@ class RelayApi(
         return List(array.length()) { parseMessage(array.getJSONObject(it)) }
     }
 
-    fun sendMessage(conversationId: Long, ciphertext: String): ApiMessage {
+    /** Posts an encrypted message. [replyTo] is the id of the message it answers, in the same conversation. */
+    fun sendMessage(conversationId: Long, ciphertext: String, replyTo: Long? = null): ApiMessage {
         val body = JSONObject().put("ciphertext", ciphertext)
+        if (replyTo != null) body.put("reply_to", replyTo)
         return parseMessage(JSONObject(request("POST", "conversations/$conversationId/messages/", body)))
     }
 

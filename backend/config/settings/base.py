@@ -68,6 +68,9 @@ DATABASES = {
     }
 }
 
+# Sign in with the phone number or the account's email address (admin and the API's basic auth).
+AUTHENTICATION_BACKENDS = ["chat.backends.PhoneOrEmailBackend"]
+
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
     {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},

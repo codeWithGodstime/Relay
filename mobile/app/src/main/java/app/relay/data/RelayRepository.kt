@@ -224,10 +224,10 @@ class RelayRepository(context: Context) {
      * Encrypts [text] for [peerPhone], posts it, and remembers the text locally, since this phone cannot
      * decrypt its own ciphertext. Throws [E2eeException] or [ApiException] on failure.
      */
-    fun send(conversationId: Long, peerPhone: String, text: String): MessagePreview {
+    fun send(conversationId: Long, peerPhone: String, text: String, replyTo: Long? = null): MessagePreview {
         if (peerPhone.isEmpty()) throw E2eeException("Group chats are not end-to-end encrypted yet.")
         val ciphertext = e2ee.encrypt(peerPhone, text)
-        val saved = api.sendMessage(conversationId, ciphertext)
+        val saved = api.sendMessage(conversationId, ciphertext, replyTo)
         plaintext.put(saved.id, text)
         return saved.toPreview(peerPhone)
     }
@@ -262,6 +262,7 @@ class RelayRepository(context: Context) {
             sentAt = epochMillis(createdAt),
             reactions = chips,
             myReaction = mine,
+            replyToId = replyTo,
         )
     }
 

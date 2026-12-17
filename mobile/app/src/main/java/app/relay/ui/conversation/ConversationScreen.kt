@@ -56,11 +56,16 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Error as ErrorIcon
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -157,12 +162,15 @@ fun ConversationScreen(
     onBack: () -> Unit,
     onOpenSecurity: () -> Unit,
     onTyping: () -> Unit,
-    onSend: (String) -> Unit,
+    onSend: (String, Long?) -> Unit,
     onRetry: (MessagePreview) -> Unit,
     onReact: (MessagePreview, String) -> Unit,
 ) {
     var draft by remember { mutableStateOf("") }
     var pickerFor by remember { mutableStateOf<MessagePreview?>(null) }
+    // The message the reader chose to reply to, or null. Its id goes with the next send.
+    var replyingTo by remember { mutableStateOf<MessagePreview?>(null) }
+    val textById = remember(messages) { messages.associate { it.id to it.text } }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val rows = remember(messages, typing) { buildRows(messages, typing) }
@@ -283,6 +291,9 @@ fun ConversationScreen(
                                         first = row.first,
                                         last = row.last,
                                         reactable = reactable && row.message.id > 0 && !row.message.failed,
+                                        canReply = reactable && row.message.id > 0 && !row.message.failed,
+                                        quote = row.message.replyToId?.let { id -> textById[id] ?: "Earlier message" },
+                                        onReply = { replyingTo = row.message },
                                         modifier = Modifier.animateItem(),
                                         onRetry = { onRetry(row.message) },
                                         onOpenReactions = { pickerFor = row.message },
@@ -304,6 +315,10 @@ fun ConversationScreen(
                 }
             }
 
+            replyingTo?.let { target ->
+                ReplyBar(text = target.text, onCancel = { replyingTo = null })
+            }
+
             Composer(
                 value = draft,
                 onValueChange = {
@@ -313,8 +328,9 @@ fun ConversationScreen(
                 onSend = {
                     val text = draft.trim()
                     if (text.isNotEmpty()) {
-                        onSend(text)
+                        onSend(text, replyingTo?.id)
                         draft = ""
+                        replyingTo = null
                     }
                 },
             )
@@ -451,7 +467,10 @@ private fun BubbleRow(
     first: Boolean,
     last: Boolean,
     reactable: Boolean,
+    canReply: Boolean,
+    quote: String?,
     modifier: Modifier,
+    onReply: () -> Unit,
     onRetry: () -> Unit,
     onOpenReactions: () -> Unit,
     onQuickReact: () -> Unit,
@@ -461,6 +480,7 @@ private fun BubbleRow(
     val visibleState = remember(message.id) { MutableTransitionState(!fresh).apply { targetState = true } }
     val outgoing = message.outgoing
     val interaction = remember { MutableInteractionSource() }
+    var menuOpen by remember(message.id) { mutableStateOf(false) }
 
     AnimatedVisibility(
         visibleState = visibleState,
@@ -501,6 +521,26 @@ private fun BubbleRow(
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalAlignment = Alignment.End,
                     ) {
+                        if (quote != null) {
+                            // The message this one answers, quoted above the text.
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (outgoing) Background.copy(alpha = 0.18f) else Background)
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    quote,
+                                    color = if (outgoing) Background.copy(alpha = 0.9f) else TextMuted,
+                                    fontSize = 13.sp,
+                                    lineHeight = 18.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                        }
                         Text(
                             message.text,
                             color = if (outgoing) Background else TextPrimary,
@@ -540,6 +580,29 @@ private fun BubbleRow(
                             }
                         }
                     }
+                    if (canReply) {
+                        // The options button sits at the end of the bubble. Reply is the only option for now.
+                        Box {
+                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = "Message options",
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Reply") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null) },
+                                    onClick = {
+                                        menuOpen = false
+                                        onReply()
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
                 if (message.reactions.isNotEmpty()) {
                     ReactionChips(
@@ -549,6 +612,35 @@ private fun BubbleRow(
                     )
                 }
             }
+        }
+    }
+}
+
+/** Shown above the composer while replying. The cross clears it, so the next message is a normal one. */
+@Composable
+private fun ReplyBar(text: String, onCancel: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Surface)
+            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Replying", color = Primary, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                text,
+                color = TextMuted,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconButton(onClick = onCancel, modifier = Modifier.size(40.dp)) {
+            Icon(Icons.Filled.Close, contentDescription = "Cancel reply", tint = TextMuted)
         }
     }
 }

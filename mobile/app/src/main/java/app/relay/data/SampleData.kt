@@ -39,6 +39,8 @@ data class MessagePreview(
     val reactions: List<ReactionChip> = emptyList(),
     /** The emoji this phone reacted with, or null. */
     val myReaction: String? = null,
+    /** Id of the message this one replies to, or null. The screen finds that message's text to quote it. */
+    val replyToId: Long? = null,
 ) {
     /**
      * This message with this phone's reaction set to [emoji] (or removed when null). Used to update the

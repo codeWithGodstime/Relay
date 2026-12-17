@@ -528,9 +528,9 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         }
     }
 
-    fun attempt(localId: Long, text: String) {
+    fun attempt(localId: Long, text: String, replyTo: Long?) {
         scope.launch {
-            background { repo.send(chat.conversationId, chat.phone, text) }
+            background { repo.send(chat.conversationId, chat.phone, text, replyTo) }
                 .onSuccess {
                     items = items.filterNot { m -> m.id == localId }
                     refresh()
@@ -620,7 +620,7 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
                 }
             }
         },
-        onSend = { text ->
+        onSend = { text, replyTo ->
             val localId = nextLocalId--
             items = items + MessagePreview(
                 id = localId,
@@ -628,17 +628,18 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
                 outgoing = true,
                 time = "Sending",
                 sentAt = System.currentTimeMillis(),
+                replyToId = replyTo,
             )
             if (state == ConversationState.Empty) state = ConversationState.Populated
             lastTypingSentAt = 0L
             if (!repo.realtime.sendTyping(chat.conversationId, false)) {
                 scope.launch { background { repo.stopTyping(chat.conversationId) } }
             }
-            attempt(localId, text)
+            attempt(localId, text, replyTo)
         },
         onRetry = { message ->
             items = items.map { m -> if (m.id == message.id) m.copy(failed = false) else m }
-            attempt(message.id, message.text)
+            attempt(message.id, message.text, message.replyToId)
         },
     )
 }
