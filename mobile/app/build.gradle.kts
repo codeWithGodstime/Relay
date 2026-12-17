@@ -17,9 +17,9 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        // Backend base URL. 10.0.2.2 is the Android emulator's alias for the host machine.
-        // Release builds must point at the HTTPS production host.
-        buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8000/api/\"")
+        // Backend base URL: the Render deployment of backend/ (HTTPS).
+        // For a local backend, point this at http://10.0.2.2:8000/api/ (the emulator's alias for the host).
+        buildConfigField("String", "API_BASE_URL", "\"https://relay-api-t9z3.onrender.com/api/\"")
     }
 
     buildFeatures {
