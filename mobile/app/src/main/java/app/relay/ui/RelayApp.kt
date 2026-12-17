@@ -68,6 +68,9 @@ fun RelayApp() {
     var phone by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // Set by the server when the code is checked, and used by register.
+    var verificationToken by remember { mutableStateOf("") }
+    var codeWrong by remember { mutableStateOf(false) }
 
     when (step) {
         Step.Splash -> SplashScreen(onDone = {
@@ -85,17 +88,58 @@ fun RelayApp() {
         )
         Step.Phone -> PhoneScreen(
             onBack = { step = Step.Welcome },
+            sending = busy,
             onContinue = { e164 ->
                 phone = e164
                 error = null
-                step = if (isNewAccount) Step.Verify else Step.Login
+                if (isNewAccount) {
+                    // Text the code first. The server refuses numbers that already have an account.
+                    busy = true
+                    scope.launch {
+                        val result = background { repo.requestCode(e164) }
+                        busy = false
+                        result.onSuccess {
+                            codeWrong = false
+                            step = Step.Verify
+                        }.onFailure {
+                            Toast.makeText(context, it.userMessage(), Toast.LENGTH_LONG).show()
+                        }
+                    }
+                } else {
+                    step = Step.Login
+                }
             },
         )
         Step.Verify -> VerifyCodeScreen(
             phoneE164 = phone,
             onBack = { step = Step.Phone },
-            // The one-time code is not checked by the server yet, so any six digits move on.
-            onVerified = { _ -> step = Step.Profile },
+            verifying = busy,
+            wrong = codeWrong,
+            onVerified = { code ->
+                busy = true
+                codeWrong = false
+                scope.launch {
+                    val result = background { repo.verifyCode(phone, code) }
+                    busy = false
+                    result.onSuccess { token ->
+                        verificationToken = token
+                        step = Step.Profile
+                    }.onFailure {
+                        if (it is ApiException && it.code == 400) {
+                            codeWrong = true
+                        } else {
+                            Toast.makeText(context, it.userMessage(), Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            },
+            onResend = {
+                codeWrong = false
+                scope.launch {
+                    background { repo.requestCode(phone) }
+                        .onFailure { Toast.makeText(context, it.userMessage(), Toast.LENGTH_SHORT).show() }
+                }
+            },
         )
         Step.Profile -> ProfileSetupScreen(
             onBack = { step = Step.Verify },
@@ -105,7 +149,7 @@ fun RelayApp() {
                 busy = true
                 error = null
                 scope.launch {
-                    val result = background { repo.register(phone, name, password) }
+                    val result = background { repo.register(phone, name, password, verificationToken) }
                     busy = false
                     result.onSuccess { step = Step.Main }
                         .onFailure { error = it.userMessage() }
