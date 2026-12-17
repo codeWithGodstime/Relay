@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import app.relay.crypto.E2eeException
 import app.relay.data.ChatPreview
 import app.relay.data.ContactException
 import app.relay.data.ContactPreview
@@ -56,6 +57,7 @@ private suspend fun <T> background(block: () -> T): Result<T> =
 
 private fun Throwable.userMessage(): String = when {
     this is ContactException -> message ?: "Something went wrong. Try again."
+    this is E2eeException -> message ?: "Couldn't encrypt this message."
     this is ApiException && code == 401 -> "Incorrect phone or password."
     this is ApiException -> message ?: "Something went wrong. Try again."
     else -> "Something went wrong. Try again."
@@ -212,6 +214,15 @@ private fun MainShell(repo: RelayRepository, onLogout: () -> Unit) {
     var addSaving by remember { mutableStateOf(false) }
     var addError by remember { mutableStateOf<String?>(null) }
 
+    // Keeps this phone's encryption keys on the server: uploads the identity once, and tops up
+    // one-time pre-keys whenever the server reports they are running low.
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            background { repo.maintainKeys() }
+            delay(KEY_CHECK_INTERVAL_MS)
+        }
+    }
+
     // Loads conversations and previews for the chats tab.
     LaunchedEffect(reloadKey) {
         background { repo.loadConversations() }
@@ -364,7 +375,7 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
 
     fun attempt(localId: Long, text: String) {
         scope.launch {
-            background { repo.send(chat.conversationId, text) }
+            background { repo.send(chat.conversationId, chat.phone, text) }
                 .onSuccess {
                     items = items.filterNot { m -> m.id == localId }
                     refresh()
@@ -404,3 +415,4 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
 }
 
 private const val POLL_INTERVAL_MS = 4_000L
+private const val KEY_CHECK_INTERVAL_MS = 60_000L

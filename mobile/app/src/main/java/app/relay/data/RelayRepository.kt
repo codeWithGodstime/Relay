@@ -1,6 +1,8 @@
 package app.relay.data
 
 import android.content.Context
+import app.relay.crypto.E2eeClient
+import app.relay.crypto.E2eeException
 import app.relay.data.api.ApiConversation
 import app.relay.data.api.ApiException
 import app.relay.data.api.ApiMessage
@@ -27,25 +29,54 @@ const val SYNC_BATCH_SIZE = 1000
 class RelayRepository(context: Context) {
     private val session = SessionStore(context.applicationContext)
     private val api = RelayApi(credentials = { session.credentials() })
+    private val e2ee = E2eeClient(context.applicationContext, api)
+    private val plaintext = PlaintextCache(context.applicationContext)
 
     val isSignedIn: Boolean get() = session.isSignedIn
     val myUserId: Long get() = session.userId
     val myName: String get() = session.name
     val myPhone: String get() = session.phone
 
-    /** Signs in by checking the phone and password against `me/`. Stores them only on success. */
+    /**
+     * Signs in by checking the phone and password against `me/`. Stores them only on success. Then makes
+     * sure this phone's encryption keys are on the server. A failure there does not block sign-in.
+     */
     fun signIn(phone: String, password: String): ApiUser {
+        val previousPhone = session.phone
         session.saveCredentials(phone, password)
         try {
             val me = api.me()
+            // Another account used this phone before: its keys and decrypted text must not leak across.
+            if (previousPhone.isNotEmpty() && previousPhone != me.phone) wipeEncryption()
             session.userId = me.id
             session.name = me.name
             session.phone = me.phone
+            runCatching { e2ee.syncKeys() }
             return me
         } catch (e: Exception) {
             session.clear()
             throw e
         }
+    }
+
+    /**
+     * Keeps this phone's pre-keys topped up. Call on app start and on a timer. Throws [ApiException]
+     * when the server cannot be reached, so the caller can retry later.
+     */
+    fun maintainKeys() = e2ee.syncKeys()
+
+    /** Says whether [conversationId]'s other participants are typing. */
+    fun typingNames(conversationId: Long): List<String> = api.typingNames(conversationId)
+
+    /** Shows "typing" to the other participants. Send again while the user types. */
+    fun startTyping(conversationId: Long) = api.startTyping(conversationId)
+
+    /** Clears the typing indicator, for example after sending. */
+    fun stopTyping(conversationId: Long) = api.stopTyping(conversationId)
+
+    private fun wipeEncryption() {
+        e2ee.wipe()
+        plaintext.clear()
     }
 
     /** Sends a sign-up code to [phone]. Throws [app.relay.data.api.ApiException] on failure. */
@@ -60,7 +91,10 @@ class RelayRepository(context: Context) {
         signIn(phone, password)
     }
 
-    fun signOut() = session.clear()
+    fun signOut() {
+        session.clear()
+        wipeEncryption()
+    }
 
     /** Conversations, each with its latest message as the preview. */
     fun loadChats(conversations: List<ApiConversation>): List<ChatPreview> =
@@ -71,7 +105,7 @@ class RelayRepository(context: Context) {
                 conversationId = conversation.id,
                 name = conversationName(conversation),
                 initials = initialsOf(conversationName(conversation)),
-                preview = last?.let { MessageEnvelope.open(it.ciphertext) }.orEmpty(),
+                preview = last?.let { readText(it) }.orEmpty(),
                 time = last?.let { formatTime(it.createdAt) } ?: formatTime(conversation.createdAt),
                 unread = 0,
                 phone = if (conversation.isGroup) "" else others.firstOrNull()?.phone.orEmpty(),
@@ -151,20 +185,46 @@ class RelayRepository(context: Context) {
         )
     }
 
+    /** Messages in one conversation, decrypted where this phone holds the key. */
     fun loadMessages(conversationId: Long): List<MessagePreview> =
         api.messages(conversationId).map { it.toPreview() }
 
-    /** Posts [text] and returns the saved message. Throws [app.relay.data.api.ApiException] on failure. */
-    fun send(conversationId: Long, text: String): MessagePreview =
-        api.sendMessage(conversationId, MessageEnvelope.seal(text)).toPreview()
+    /**
+     * Encrypts [text] for [peerPhone], posts it, and remembers the text locally, since this phone cannot
+     * decrypt its own ciphertext. Throws [E2eeException] or [ApiException] on failure.
+     */
+    fun send(conversationId: Long, peerPhone: String, text: String): MessagePreview {
+        if (peerPhone.isEmpty()) throw E2eeException("Group chats are not end-to-end encrypted yet.")
+        val ciphertext = e2ee.encrypt(peerPhone, text)
+        val saved = api.sendMessage(conversationId, ciphertext)
+        plaintext.put(saved.id, text)
+        return saved.toPreview()
+    }
 
     private fun ApiMessage.toPreview(): MessagePreview = MessagePreview(
         id = id,
-        text = MessageEnvelope.open(ciphertext) ?: "[Unreadable message]",
+        text = readText(this),
         outgoing = sender.id == myUserId,
         time = formatTime(createdAt),
         read = false,
     )
+
+    /**
+     * The text of one message. Uses the local cache first. A message decrypts once, so a new text is
+     * cached as soon as it is read. Sent messages are cached when they are sent.
+     */
+    private fun readText(message: ApiMessage): String {
+        plaintext.get(message.id)?.let { return it }
+        if (message.sender.id == myUserId) return SENT_ELSEWHERE
+        val text = try {
+            e2ee.decrypt(message.sender.phone, message.ciphertext)
+        } catch (e: Exception) {
+            null
+        }
+        if (text == null) return UNREADABLE
+        plaintext.put(message.id, text)
+        return text
+    }
 
     private fun ApiUser.toContactPreview() = ContactPreview(
         name = name,
@@ -194,6 +254,8 @@ class RelayRepository(context: Context) {
     }
 
     private companion object {
+        const val UNREADABLE = "[Unreadable message]"
+        const val SENT_ELSEWHERE = "[Sent from another phone]"
         val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
         val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
 

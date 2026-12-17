@@ -34,6 +34,37 @@ data class ApiMessage(
     val createdAt: String,
 )
 
+/** Server view of this account's pre-key stock. `low` means the phone should upload more one-time keys. */
+data class ApiKeyStatus(
+    val identityUploaded: Boolean,
+    val oneTimePreKeys: Int,
+    val low: Boolean,
+    val maxOneTimePreKeys: Int,
+)
+
+/** A signed pre-key or the Kyber pre-key: id, public key, and the identity key's signature over it. */
+data class ApiSignedPreKey(val id: Int, val publicKey: ByteArray, val signature: ByteArray)
+
+/** Everything this phone publishes so others can start a session with it. */
+data class ApiIdentityUpload(
+    val registrationId: Int,
+    val identityKey: ByteArray,
+    val signedPreKey: ApiSignedPreKey,
+    val kyberPreKey: ApiSignedPreKey,
+)
+
+data class ApiOneTimePreKey(val id: Int, val publicKey: ByteArray)
+
+/** What a sender gets from `keys/bundle/<phone>/`. [oneTimePreKey] is null when the peer has none left. */
+data class ApiBundle(
+    val deviceId: Int,
+    val registrationId: Int,
+    val identityKey: ByteArray,
+    val signedPreKey: ApiSignedPreKey,
+    val kyberPreKey: ApiSignedPreKey,
+    val oneTimePreKey: ApiOneTimePreKey?,
+)
+
 /**
  * Thin client for `backend/chat`. Every call except [register] sends HTTP Basic auth
  * with the phone number and password. All calls block, so run them off the main thread.
@@ -119,6 +150,81 @@ class RelayApi(
         val body = JSONObject().put("ciphertext", ciphertext)
         return parseMessage(JSONObject(request("POST", "conversations/$conversationId/messages/", body)))
     }
+
+    /** Whether the server has our identity and how many one-time pre-keys it holds. */
+    fun keyStatus(): ApiKeyStatus {
+        val json = JSONObject(request("GET", "keys/status/"))
+        return ApiKeyStatus(
+            identityUploaded = json.getBoolean("identity_uploaded"),
+            oneTimePreKeys = json.getInt("one_time_prekeys"),
+            low = json.getBoolean("low"),
+            maxOneTimePreKeys = json.getInt("max_one_time_prekeys"),
+        )
+    }
+
+    /** Publishes (or replaces) this phone's identity, signed pre-key and Kyber pre-key. */
+    fun uploadIdentity(upload: ApiIdentityUpload) {
+        val body = JSONObject()
+            .put("registration_id", upload.registrationId)
+            .put("identity_key", b64(upload.identityKey))
+            .put("signed_prekey", signedPreKeyJson(upload.signedPreKey))
+            .put("kyber_prekey", signedPreKeyJson(upload.kyberPreKey))
+        request("PUT", "keys/identity/", body)
+    }
+
+    /** Adds one-time pre-keys. Returns how many the server holds afterwards. */
+    fun uploadPreKeys(keys: List<ApiOneTimePreKey>): Int {
+        val array = JSONArray()
+        keys.forEach { array.put(JSONObject().put("key_id", it.id).put("public_key", b64(it.publicKey))) }
+        return JSONObject(request("POST", "keys/prekeys/", JSONObject().put("prekeys", array))).getInt("remaining")
+    }
+
+    /** The keys needed to start a session with [phone]. The server hands out one one-time key per call. */
+    fun preKeyBundle(phone: String): ApiBundle {
+        val json = JSONObject(request("GET", "keys/bundle/$phone/"))
+        val oneTime = if (json.isNull("one_time_prekey")) null else json.getJSONObject("one_time_prekey").let {
+            ApiOneTimePreKey(id = it.getInt("id"), publicKey = unb64(it.getString("public_key")))
+        }
+        return ApiBundle(
+            deviceId = json.getInt("device_id"),
+            registrationId = json.getInt("registration_id"),
+            identityKey = unb64(json.getString("identity_key")),
+            signedPreKey = parseSignedPreKey(json.getJSONObject("signed_prekey")),
+            kyberPreKey = parseSignedPreKey(json.getJSONObject("kyber_prekey")),
+            oneTimePreKey = oneTime,
+        )
+    }
+
+    /** Says in a conversation that this user is typing. Send it again while typing; the server forgets after a few seconds. */
+    fun startTyping(conversationId: Long) {
+        request("POST", "conversations/$conversationId/typing/")
+    }
+
+    /** Clears the typing state, for example when the message is sent. */
+    fun stopTyping(conversationId: Long) {
+        request("DELETE", "conversations/$conversationId/typing/")
+    }
+
+    /** Names of the other participants who are typing in [conversationId] right now. */
+    fun typingNames(conversationId: Long): List<String> {
+        val array = JSONObject(request("GET", "conversations/$conversationId/typing/")).getJSONArray("typing")
+        return List(array.length()) { array.getJSONObject(it).getString("name") }
+    }
+
+    private fun signedPreKeyJson(key: ApiSignedPreKey): JSONObject = JSONObject()
+        .put("id", key.id)
+        .put("public_key", b64(key.publicKey))
+        .put("signature", b64(key.signature))
+
+    private fun parseSignedPreKey(json: JSONObject) = ApiSignedPreKey(
+        id = json.getInt("id"),
+        publicKey = unb64(json.getString("public_key")),
+        signature = unb64(json.getString("signature")),
+    )
+
+    private fun b64(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+    private fun unb64(text: String): ByteArray = Base64.decode(text, Base64.NO_WRAP)
 
     private fun request(
         method: String,
