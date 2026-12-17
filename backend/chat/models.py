@@ -53,3 +53,20 @@ class Message(models.Model):
     class Meta:
         ordering = ["created_at", "id"]
         indexes = [models.Index(fields=["conversation", "created_at"])]
+
+
+class PhoneVerification(models.Model):
+    """
+    A one-time code sent to a number during signup. Only a hash of the code is stored.
+    A code is used once, expires after a few minutes, and locks after too many wrong tries.
+    """
+
+    phone = models.CharField(max_length=14)
+    code_hash = models.CharField(max_length=64)
+    attempts = models.PositiveSmallIntegerField(default=0)
+    consumed = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        indexes = [models.Index(fields=["phone", "created_at"])]
