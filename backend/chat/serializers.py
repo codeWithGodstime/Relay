@@ -2,6 +2,7 @@ from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
 from .models import Conversation, Device, Message
+from .otp import phone_from_token
 from .phone import normalize_ng_phone
 
 User = get_user_model()
@@ -30,11 +31,8 @@ class DeviceSerializer(serializers.ModelSerializer):
         read_only_fields = ["id", "created_at", "last_seen_at"]
 
 
-class RegisterSerializer(serializers.Serializer):
+class OtpRequestSerializer(serializers.Serializer):
     phone = serializers.CharField()
-    name = serializers.CharField(max_length=150)
-    password = serializers.CharField(write_only=True, min_length=8)
-    device_model = DeviceModelField(required=False)
 
     def validate_phone(self, value):
         try:
@@ -44,6 +42,39 @@ class RegisterSerializer(serializers.Serializer):
         if User.objects.filter(username=phone).exists():
             raise serializers.ValidationError("This number already has an account.")
         return phone
+
+
+class OtpVerifySerializer(serializers.Serializer):
+    phone = serializers.CharField()
+    code = serializers.RegexField(r"^\d{6}$", error_messages={"invalid": "Enter the 6-digit code."})
+
+    def validate_phone(self, value):
+        try:
+            return normalize_ng_phone(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
+
+
+class RegisterSerializer(serializers.Serializer):
+    phone = serializers.CharField()
+    name = serializers.CharField(max_length=150)
+    password = serializers.CharField(write_only=True, min_length=8)
+    device_model = DeviceModelField(required=False)
+    verification_token = serializers.CharField(write_only=True)
+
+    def validate_phone(self, value):
+        try:
+            phone = normalize_ng_phone(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
+        if User.objects.filter(username=phone).exists():
+            raise serializers.ValidationError("This number already has an account.")
+        return phone
+
+    def validate(self, attrs):
+        if phone_from_token(attrs["verification_token"]) != attrs["phone"]:
+            raise serializers.ValidationError({"verification_token": "Verify your number first."})
+        return attrs
 
     def create(self, validated):
         user = User.objects.create_user(
