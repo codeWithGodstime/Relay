@@ -244,19 +244,22 @@ class SignalIdentityView(generics.GenericAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
-        SignalIdentity.objects.update_or_create(
-            user=request.user,
-            defaults={
-                "registration_id": data["registration_id"],
-                "identity_key": data["identity_key"],
-                "signed_prekey_id": data["signed_prekey"]["id"],
-                "signed_prekey": data["signed_prekey"]["public_key"],
-                "signed_prekey_signature": data["signed_prekey"]["signature"],
-                "kyber_prekey_id": data["kyber_prekey"]["id"],
-                "kyber_prekey": data["kyber_prekey"]["public_key"],
-                "kyber_prekey_signature": data["kyber_prekey"]["signature"],
-            },
-        )
+        with transaction.atomic():
+            SignalIdentity.objects.update_or_create(
+                user=request.user,
+                defaults={
+                    "registration_id": data["registration_id"],
+                    "identity_key": data["identity_key"],
+                    "signed_prekey_id": data["signed_prekey"]["id"],
+                    "signed_prekey": data["signed_prekey"]["public_key"],
+                    "signed_prekey_signature": data["signed_prekey"]["signature"],
+                    "kyber_prekey_id": data["kyber_prekey"]["id"],
+                    "kyber_prekey": data["kyber_prekey"]["public_key"],
+                    "kyber_prekey_signature": data["kyber_prekey"]["signature"],
+                },
+            )
+            # The old one-time pre-keys belong to the previous identity. Their private halves are gone.
+            OneTimePreKey.objects.filter(user=request.user).delete()
         return Response({"uploaded": True}, status=status.HTTP_200_OK)
 
 
