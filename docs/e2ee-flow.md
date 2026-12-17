@@ -20,7 +20,7 @@ Made once per install, on the phone, by `E2eeClient.createIdentity()`:
 |---|---|---|---|---|
 | Identity key pair | Long-term, Curve25519 | stays on phone | `identity_key` (33 bytes) | Who you are. Signs the other keys. |
 | Registration id | random 14-bit number | n/a | `registration_id` | Names this install. |
-| Signed pre-key | medium-term, Curve25519 | stays on phone | `signed_prekey` + signature | Half of the start-of-session key agreement. Signed by the identity key, so a sender can check it. |
+| Signed pre-key | medium-term, Curve25519 | stays on phone | `signed_prekey` + signature | Half of the start-of-session key agreement. Signed by the identity key, so a sender can check it. **Rotated about every 7 days** (section 2b). |
 | Last-resort Kyber pre-key | post-quantum KEM (Kyber-1024) | stays on phone | `kyber_prekey` + signature | Post-quantum part of the start (PQXDH). Signed by the identity key. |
 | One-time pre-keys | Curve25519, many | stays on phone until used | `prekeys` (id + public key) | Gives the first message forward secrecy. Each is used once. |
 
@@ -41,6 +41,35 @@ it builds a session. A forged key is refused (verified in the round-trip check b
    and `POST keys/prekeys/` with the public halves. The server caps the total at 200.
 
 So the server gets low when peers use up pre-keys, and the phone tops it up on its next check.
+
+## 2b. Rotating the signed pre-key (weekly)
+
+The signed pre-key is replaced about every 7 days (`E2eeClient.rotateSignedPreKeyIfDue`):
+
+1. A new signed pre-key and a new Kyber pre-key are made with the next id. Both are signed by the identity key.
+2. `PUT keys/signed-prekey/` replaces the server's copy. The server refuses an id it already had. One-time pre-keys are kept.
+3. The server also reports which signed pre-key it holds (`signed_prekey_id` in `keys/status/`). If that
+   differs from the phone's newest, the phone uploads again. This recovers an interrupted rotation.
+4. Old private keys stay on the phone for 30 days. A message sent before the rotation still opens with
+   the old key. After 30 days they are deleted.
+
+Why it matters: if the signed key were never replaced, one leaked copy would be valid for as long as the account existed.
+
+## 2c. The ephemeral ("base") key
+
+Sender-side, during `SessionBuilder.process`, libsignal makes a fresh random key pair for that session. The
+public half is the **base key**. It is not published anywhere: it travels only inside the first PreKey
+message (`PreKeySignalMessage.getBaseKey()`). Bob combines it with his signed and one-time pre-key private
+keys to get the same shared secret Alice got. After the session starts, the ratchet makes new ephemeral
+keys with each reply, so each message uses different key material.
+
+Mapping of the key you asked about:
+
+- Identity key: long-term. Never leaves the phone.
+- Signed pre-key: rotated weekly. Its public half is on the server.
+- One-time pre-key: single use. Deleted from the server when handed out, and from the receiver's phone when used.
+- Base key (ephemeral): made per session by the sender. Sent in the first message only.
+- Ratchet keys: made as messages go back and forth. Used for each message key.
 
 ## 3. Starting a session (sender)
 
@@ -92,13 +121,29 @@ The first time Alice messages Bob, and no session exists yet:
 
 ## 6. Typing indicator
 
-- While Alice types, the composer calls `startTyping`. That is `POST conversations/<id>/typing/`,
-  at most once every 3 seconds.
-- Sending calls `stopTyping` (`DELETE`).
-- Bob's chat screen polls `GET conversations/<id>/typing/` every 2 seconds. It gets the other
-  participants who typed within the last 6 seconds, and shows "typing…" and a typing bubble.
+Typing and new messages travel over one WebSocket (section 6b). REST typing calls are a fallback.
+
+- While Alice types, the composer sends `{"type":"typing","conversation_id":n,"active":true}` on the
+  socket, at most once every 3 seconds. Sending sends `"active": false`.
+- The server pushes `typing` to Bob's socket. Bob shows "typing…" and a bubble for six seconds after
+  the last event, or until a "stopped" event arrives.
+- The server never echoes a person's own typing back to them.
 - Typing state is plain metadata: the server knows who is typing in which conversation. The
   message content is still encrypted.
+
+## 6b. Real-time transport (WebSocket)
+
+- Server: Django Channels, served by daphne (`config/asgi.py`). The socket is `/ws/chat/`.
+- Handshake: the same HTTP Basic header as the REST API. A bad login is refused before the socket opens.
+- Each account joins its group `user.<id>`. When something changes, the server pushes to every participant's group:
+  - `message`: a new message was stored (the phone then reloads the chat and decrypts it).
+  - `typing`: someone started or stopped typing.
+  - `conversation`: a new conversation includes this account (the chat list reloads).
+- REST writes publish the same events, so the socket reflects anything sent over REST.
+- Phone: `RealtimeClient` (OkHttp). It reconnects with a delay that doubles up to 30 seconds. Chat
+  polling is a fallback at 10 seconds.
+- Scaling: the in-memory channel layer reaches only sockets in the same process. Run one process, or
+  switch to a Redis channel layer before adding workers.
 
 ## 7. What the server can and cannot read
 
@@ -115,8 +160,7 @@ A sender's trust in a key comes from the first key it saw for that number.
   Until that is built, a reinstall breaks that chat for the other person.
 - **Private keys in app storage.** They are plain bytes in SharedPreferences. Move them into the
   Android Keystore before release.
-- **One last-resort Kyber key.** Kyber pre-keys are not one-time. Making them one-time is a later step.
-- **Signed pre-key rotation.** The signed pre-key is never rotated.
+- **One last-resort Kyber key.** Kyber pre-keys are not one-time, and rotate with the signed pre-key. Making them one-time is a later step.
 - **Group chats.** Not encrypted. Sending to a group is refused.
 - **Multi-device.** One device per account. A new install replaces the identity.
 - **Metadata.** The server sees who talks to whom. Sealed sender is not used.
@@ -132,4 +176,8 @@ A sender's trust in a key comes from the first key it saw for that number.
   scratch database. It registered users through the OTP flow, uploaded keys, built a session,
   exchanged messages both ways, checked typing, and confirmed the low-water top-up. 13 checks
   passed. The stored ciphertext contained no plaintext.
+- WebSockets: a Java WebSocket client ran against daphne on the scratch database. 10 checks passed: the
+  handshake, typing both ways, no echo, the message and conversation events, a non-participant refused,
+  and bad credentials refused.
+- Rotation: the endpoint was checked (duplicate id refused, new id accepted, one-time keys kept).
 - Android: `:app:compileDebugKotlin` passes. The app has not been run on a device or emulator.
