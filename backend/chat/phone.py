@@ -1,7 +1,7 @@
 import re
 
 _LOCAL = re.compile(r"^0\d{10}$")
-_BARE = re.compile(r"^\d{10}$")
+_BARE = re.compile(r"^[1-9]\d{9}$")
 _INTL = re.compile(r"^\+234\d{10}$")
 
 
