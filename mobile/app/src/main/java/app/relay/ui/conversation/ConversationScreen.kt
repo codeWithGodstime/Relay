@@ -345,6 +345,14 @@ fun ConversationScreen(
                 onReact(message, emoji)
             },
             onDismiss = { pickerFor = null },
+            onReply = if (reactable && message.id > 0 && !message.failed) {
+                {
+                    pickerFor = null
+                    replyingTo = message
+                }
+            } else {
+                null
+            },
         )
     }
 }
@@ -476,7 +484,8 @@ private fun BubbleRow(
     onQuickReact: () -> Unit,
     onToggleReaction: (String) -> Unit,
 ) {
-    val fresh = message.id < 0 || (message.sentAt > 0 && System.currentTimeMillis() - message.sentAt < FRESH_MS)
+    // Your own sends animate once, while pending. Their saved copy swaps in without animating again.
+    val fresh = message.id < 0 || (!message.outgoing && message.sentAt > 0 && System.currentTimeMillis() - message.sentAt < FRESH_MS)
     val visibleState = remember(message.id) { MutableTransitionState(!fresh).apply { targetState = true } }
     val outgoing = message.outgoing
     val interaction = remember { MutableInteractionSource() }
@@ -587,8 +596,8 @@ private fun BubbleRow(
                                 Icon(
                                     Icons.Filled.MoreVert,
                                     contentDescription = "Message options",
-                                    tint = TextMuted,
-                                    modifier = Modifier.size(18.dp),
+                                    tint = TextPrimary,
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {

@@ -500,6 +500,20 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         security = background { repo.securityInfo(chat.phone) }.getOrNull()
     }
 
+    /**
+     * A message from the other person arrived over the socket. Decrypts just that one and appends it. Only if
+     * it cannot be read here does the screen fetch the whole thread.
+     */
+    suspend fun receive(event: RealtimeEvent.Message) {
+        val message = background { repo.receive(event, chat.phone) }.getOrNull()
+        if (message == null) {
+            refresh()
+            return
+        }
+        if (items.none { it.id == message.id }) items = items + message
+        state = ConversationState.Populated
+    }
+
     suspend fun refresh() {
         background { repo.loadMessages(chat.conversationId, chat.phone) }
             .onSuccess { server ->
@@ -531,9 +545,9 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
     fun attempt(localId: Long, text: String, replyTo: Long?) {
         scope.launch {
             background { repo.send(chat.conversationId, chat.phone, text, replyTo) }
-                .onSuccess {
-                    items = items.filterNot { m -> m.id == localId }
-                    refresh()
+                .onSuccess { saved ->
+                    // Swap the pending bubble for the saved one in place. No re-fetch, so no duplicate and no second animation.
+                    items = items.map { m -> if (m.id == localId) saved else m }
                 }
                 .onFailure {
                     items = items.map { m -> if (m.id == localId) m.copy(failed = true) else m }
@@ -552,7 +566,10 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
     LaunchedEffect(chat.conversationId) {
         repo.realtime.events.collect { event ->
             when (event) {
-                is RealtimeEvent.Message -> if (event.conversationId == chat.conversationId) refresh()
+                is RealtimeEvent.Message -> if (event.conversationId == chat.conversationId) {
+                    // This phone's own sends are already on screen from the REST reply, so skip the socket copy.
+                    if (event.senderId != repo.myUserId) receive(event)
+                }
                 is RealtimeEvent.Reaction -> if (event.conversationId == chat.conversationId) refresh()
                 is RealtimeEvent.Typing -> if (event.conversationId == chat.conversationId) {
                     if (event.active) typingUntil[event.name] = System.currentTimeMillis() + TYPING_TTL_MS

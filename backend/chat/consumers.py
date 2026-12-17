@@ -62,6 +62,9 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
                 "conversation_id": event["conversation_id"],
                 "message_id": event["message_id"],
                 "sender_id": event["sender_id"],
+                "ciphertext": event["ciphertext"],
+                "reply_to": event["reply_to"],
+                "created_at": event["created_at"],
             }
         )
 

@@ -6,6 +6,7 @@ import app.relay.BuildConfig
 import app.relay.crypto.E2eeClient
 import app.relay.crypto.E2eeException
 import app.relay.data.api.RealtimeClient
+import app.relay.data.api.RealtimeEvent
 import app.relay.data.api.ApiConversation
 import app.relay.data.api.ApiException
 import app.relay.data.api.ApiMessage
@@ -230,6 +231,24 @@ class RelayRepository(context: Context) {
         val saved = api.sendMessage(conversationId, ciphertext, replyTo)
         plaintext.put(saved.id, text)
         return saved.toPreview(peerPhone)
+    }
+
+    /**
+     * Decrypts one message that arrived over the socket, without fetching the thread. Null when it cannot be
+     * read here, so the caller can fall back to a full refresh.
+     */
+    fun receive(event: RealtimeEvent.Message, peerPhone: String): MessagePreview? {
+        if (peerPhone.isEmpty() || event.ciphertext.isEmpty()) return null
+        return runCatching {
+            ApiMessage(
+                id = event.messageId,
+                conversationId = event.conversationId,
+                sender = ApiUser(id = event.senderId, phone = peerPhone, name = ""),
+                ciphertext = event.ciphertext,
+                replyTo = event.replyTo,
+                createdAt = event.createdAt.ifEmpty { java.time.Instant.now().toString() },
+            ).toPreview(peerPhone)
+        }.getOrNull()
     }
 
     /**

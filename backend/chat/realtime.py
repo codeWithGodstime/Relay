@@ -33,6 +33,8 @@ def _participant_ids(conversation: Conversation) -> list[int]:
 
 
 def notify_message(message) -> None:
+    # The event carries the stored ciphertext, so the recipient can show the message without fetching the
+    # whole thread again. The server already sends this ciphertext to each participant over REST.
     _publish(
         _participant_ids(message.conversation),
         {
@@ -40,6 +42,9 @@ def notify_message(message) -> None:
             "conversation_id": message.conversation_id,
             "message_id": message.id,
             "sender_id": message.sender_id,
+            "ciphertext": message.ciphertext,
+            "reply_to": message.reply_to_id,
+            "created_at": message.created_at.isoformat(),
         },
     )
 

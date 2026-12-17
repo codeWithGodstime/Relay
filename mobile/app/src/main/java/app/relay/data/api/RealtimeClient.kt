@@ -19,8 +19,18 @@ import java.util.concurrent.TimeUnit
 
 /** Something that happened on the server that this phone should react to. */
 sealed class RealtimeEvent {
-    /** A new message was stored in [conversationId]. Fetch the conversation again to read it. */
-    data class Message(val conversationId: Long, val messageId: Long) : RealtimeEvent()
+    /**
+     * A new message was stored in [conversationId]. It carries the ciphertext, so the screen decrypts and
+     * shows just this message. [senderId] lets the phone skip its own sends, which it already shows.
+     */
+    data class Message(
+        val conversationId: Long,
+        val messageId: Long,
+        val senderId: Long = 0L,
+        val ciphertext: String = "",
+        val replyTo: Long? = null,
+        val createdAt: String = "",
+    ) : RealtimeEvent()
 
     /** [name] started (active) or stopped typing in [conversationId]. */
     data class Typing(val conversationId: Long, val userId: Long, val name: String, val active: Boolean) : RealtimeEvent()
@@ -143,8 +153,12 @@ class RealtimeClient(
         val json = JSONObject(text)
         when (json.getString("type")) {
             "message" -> RealtimeEvent.Message(
-                json.getLong("conversation_id"),
-                json.getLong("message_id"),
+                conversationId = json.getLong("conversation_id"),
+                messageId = json.getLong("message_id"),
+                senderId = json.getLong("sender_id"),
+                ciphertext = json.getString("ciphertext"),
+                replyTo = if (json.isNull("reply_to")) null else json.getLong("reply_to"),
+                createdAt = json.getString("created_at"),
             )
             "typing" -> RealtimeEvent.Typing(
                 json.getLong("conversation_id"),

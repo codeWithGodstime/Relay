@@ -25,12 +25,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import app.relay.ui.common.Motion
 import app.relay.ui.common.pressable
 import app.relay.ui.theme.Background
+import app.relay.ui.theme.Primary
 import app.relay.ui.theme.PrimarySoft
 import app.relay.ui.theme.Surface
 
@@ -54,6 +56,7 @@ fun ReactionPicker(
     current: String?,
     onPick: (String) -> Unit,
     onDismiss: () -> Unit,
+    onReply: (() -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -61,6 +64,19 @@ fun ReactionPicker(
         sheetState = sheetState,
         containerColor = Background,
     ) {
+        // Reply sits above the emoji row, so it is the first thing a long press offers.
+        if (onReply != null) {
+            Text(
+                "Reply",
+                color = Primary,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pressable(onClick = onReply)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
