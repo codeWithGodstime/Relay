@@ -12,6 +12,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import app.relay.crypto.E2eeException
+import app.relay.data.api.RealtimeEvent
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateMapOf
 import app.relay.data.ChatPreview
 import app.relay.data.ContactException
 import app.relay.data.ContactPreview
@@ -214,6 +217,17 @@ private fun MainShell(repo: RelayRepository, onLogout: () -> Unit) {
     var addSaving by remember { mutableStateOf(false) }
     var addError by remember { mutableStateOf<String?>(null) }
 
+    // Real-time: the socket is open while signed in. A new message or conversation reloads the chat list.
+    DisposableEffect(Unit) {
+        repo.realtime.connect()
+        onDispose { repo.realtime.disconnect() }
+    }
+    LaunchedEffect(Unit) {
+        repo.realtime.events.collect { event ->
+            if (event is RealtimeEvent.Message || event is RealtimeEvent.Conversation) reloadKey++
+        }
+    }
+
     // Keeps this phone's encryption keys on the server: uploads the identity once, and tops up
     // one-time pre-keys whenever the server reports they are running low.
     LaunchedEffect(Unit) {
@@ -360,7 +374,9 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
     // Local ids are negative so they never clash with server ids.
     var nextLocalId by remember { mutableLongStateOf(-1L) }
 
-    var typingNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    // Who is typing, from real-time events. A name is dropped TYPING_TTL_MS after its last "typing" event.
+    val typingUntil = remember { mutableStateMapOf<String, Long>() }
+    val typingNames = typingUntil.keys.toList()
     // When we last told the server this user is typing. The server forgets after a few seconds.
     var lastTypingSentAt by remember { mutableLongStateOf(0L) }
 
@@ -397,11 +413,26 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         }
     }
 
-    // Who else is typing. Checked more often than messages so the indicator feels live.
+    // Live events for this chat: new messages reload it, and typing events update the indicator.
+    LaunchedEffect(chat.conversationId) {
+        repo.realtime.events.collect { event ->
+            when (event) {
+                is RealtimeEvent.Message -> if (event.conversationId == chat.conversationId) refresh()
+                is RealtimeEvent.Typing -> if (event.conversationId == chat.conversationId) {
+                    if (event.active) typingUntil[event.name] = System.currentTimeMillis() + TYPING_TTL_MS
+                    else typingUntil.remove(event.name)
+                }
+                is RealtimeEvent.Conversation -> Unit
+            }
+        }
+    }
+
+    // Drops typing names whose time is up, in case the "stopped" event was lost.
     LaunchedEffect(chat.conversationId) {
         while (isActive) {
-            typingNames = background { repo.typingNames(chat.conversationId) }.getOrDefault(emptyList())
-            delay(TYPING_POLL_MS)
+            val now = System.currentTimeMillis()
+            typingUntil.keys.filter { (typingUntil[it] ?: 0L) < now }.forEach { typingUntil.remove(it) }
+            delay(500)
         }
     }
 
@@ -421,7 +452,10 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
             val now = System.currentTimeMillis()
             if (now - lastTypingSentAt >= TYPING_SEND_INTERVAL_MS) {
                 lastTypingSentAt = now
-                scope.launch { background { repo.startTyping(chat.conversationId) } }
+                // Over the socket when it is open. Otherwise fall back to the REST call.
+                if (!repo.realtime.sendTyping(chat.conversationId, true)) {
+                    scope.launch { background { repo.startTyping(chat.conversationId) } }
+                }
             }
         },
         onSend = { text ->
@@ -429,7 +463,9 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
             items = items + MessagePreview(id = localId, text = text, outgoing = true, time = "Sending")
             if (state == ConversationState.Empty) state = ConversationState.Populated
             lastTypingSentAt = 0L
-            scope.launch { background { repo.stopTyping(chat.conversationId) } }
+            if (!repo.realtime.sendTyping(chat.conversationId, false)) {
+                scope.launch { background { repo.stopTyping(chat.conversationId) } }
+            }
             attempt(localId, text)
         },
         onRetry = { message ->
@@ -439,7 +475,8 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
     )
 }
 
-private const val POLL_INTERVAL_MS = 4_000L
+// Fallback only. Real-time events refresh the chat at once; this catches anything missed while offline.
+private const val POLL_INTERVAL_MS = 10_000L
 private const val KEY_CHECK_INTERVAL_MS = 60_000L
-private const val TYPING_POLL_MS = 2_000L
+private const val TYPING_TTL_MS = 6_000L
 private const val TYPING_SEND_INTERVAL_MS = 3_000L

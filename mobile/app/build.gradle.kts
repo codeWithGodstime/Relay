@@ -52,6 +52,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.activity.compose)
+    // WebSocket client for real-time events. java.net.http is not available below API 33.
+    implementation(libs.okhttp)
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 

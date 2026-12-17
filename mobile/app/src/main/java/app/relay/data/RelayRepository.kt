@@ -1,8 +1,10 @@
 package app.relay.data
 
 import android.content.Context
+import app.relay.BuildConfig
 import app.relay.crypto.E2eeClient
 import app.relay.crypto.E2eeException
+import app.relay.data.api.RealtimeClient
 import app.relay.data.api.ApiConversation
 import app.relay.data.api.ApiException
 import app.relay.data.api.ApiMessage
@@ -31,6 +33,9 @@ class RelayRepository(context: Context) {
     private val api = RelayApi(credentials = { session.credentials() })
     private val e2ee = E2eeClient(context.applicationContext, api)
     private val plaintext = PlaintextCache(context.applicationContext)
+
+    /** The WebSocket for real-time events. Connect while signed in; see [RealtimeClient]. */
+    val realtime = RealtimeClient(BuildConfig.API_BASE_URL) { session.credentials() }
 
     val isSignedIn: Boolean get() = session.isSignedIn
     val myUserId: Long get() = session.userId
