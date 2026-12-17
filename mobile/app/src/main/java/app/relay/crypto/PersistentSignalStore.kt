@@ -182,6 +182,11 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
     @Synchronized
     override fun containsKyberPreKey(kyberPreKeyId: Int): Boolean = prefs.contains(KYBER_PREFIX + kyberPreKeyId)
 
+    @Synchronized
+    fun removeKyberPreKey(kyberPreKeyId: Int) {
+        prefs.edit().remove(KYBER_PREFIX + kyberPreKeyId).apply()
+    }
+
     /**
      * Records that this Kyber key was used with this base key. Using the same pair again is refused,
      * which is the replay protection libsignal expects from the store.

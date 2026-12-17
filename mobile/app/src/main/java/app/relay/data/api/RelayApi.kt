@@ -37,6 +37,8 @@ data class ApiMessage(
 /** Server view of this account's pre-key stock. `low` means the phone should upload more one-time keys. */
 data class ApiKeyStatus(
     val identityUploaded: Boolean,
+    /** Id of the signed pre-key the server currently serves, or null before the identity is uploaded. */
+    val signedPreKeyId: Int?,
     val oneTimePreKeys: Int,
     val low: Boolean,
     val maxOneTimePreKeys: Int,
@@ -156,6 +158,7 @@ class RelayApi(
         val json = JSONObject(request("GET", "keys/status/"))
         return ApiKeyStatus(
             identityUploaded = json.getBoolean("identity_uploaded"),
+            signedPreKeyId = if (json.isNull("signed_prekey_id")) null else json.getInt("signed_prekey_id"),
             oneTimePreKeys = json.getInt("one_time_prekeys"),
             low = json.getBoolean("low"),
             maxOneTimePreKeys = json.getInt("max_one_time_prekeys"),
@@ -170,6 +173,14 @@ class RelayApi(
             .put("signed_prekey", signedPreKeyJson(upload.signedPreKey))
             .put("kyber_prekey", signedPreKeyJson(upload.kyberPreKey))
         request("PUT", "keys/identity/", body)
+    }
+
+    /** Replaces the signed pre-key and Kyber pre-key on the server. One-time pre-keys are kept. */
+    fun rotateSignedPreKey(signed: ApiSignedPreKey, kyber: ApiSignedPreKey) {
+        val body = JSONObject()
+            .put("signed_prekey", signedPreKeyJson(signed))
+            .put("kyber_prekey", signedPreKeyJson(kyber))
+        request("PUT", "keys/signed-prekey/", body)
     }
 
     /** Adds one-time pre-keys. Returns how many the server holds afterwards. */

@@ -4,6 +4,7 @@ import android.content.Context
 import app.relay.data.MessageEnvelope
 import app.relay.data.api.ApiBundle
 import app.relay.data.api.ApiIdentityUpload
+import app.relay.data.api.ApiKeyStatus
 import app.relay.data.api.ApiOneTimePreKey
 import app.relay.data.api.ApiSignedPreKey
 import app.relay.data.api.RelayApi
@@ -41,19 +42,22 @@ class E2eeException(message: String) : Exception(message)
  * Key set on this phone (see [PersistentSignalStore]):
  *  - Identity key pair (long-term, private): made once per install.
  *  - Registration id: a random 14-bit number that names this install.
- *  - Signed pre-key (medium-term): one, signed by the identity key.
- *  - Last-resort Kyber pre-key: one, signed by the identity key. Makes X3DH post-quantum (PQXDH).
+ *  - Signed pre-key (medium-term): rotated about every 7 days. Signed by the identity key.
+ *  - Last-resort Kyber pre-key: rotated with the signed pre-key. Makes X3DH post-quantum (PQXDH).
  *  - One-time EC pre-keys: many, each used once. Topped up when the server reports `low`.
  *
- * The matching public keys are uploaded to `keys/identity/` and `keys/prekeys/`.
+ * Rotation: a new signed pre-key and Kyber key are made, uploaded to `keys/signed-prekey/`, and the
+ * old ones stay on the phone for [OLD_KEY_KEEP_MS]. A message that was sent before the rotation can
+ * still be opened with the old key.
  */
 class E2eeClient(context: Context, private val api: RelayApi) {
 
     private val store = PersistentSignalStore(context.applicationContext)
 
     /**
-     * Makes sure this phone has an identity and that the server has its public keys with enough
-     * one-time pre-keys. Safe to call often: it does nothing when everything is in place. Call on sign-in,
+     * Makes sure this phone has an identity, that the server has its public keys, that the signed
+     * pre-key is not older than [SIGNED_PRE_KEY_MAX_AGE_MS], and that there are enough one-time
+     * pre-keys. Safe to call often: it does nothing when everything is in place. Call on sign-in,
      * on app start, and on a timer.
      */
     @Synchronized
@@ -67,6 +71,7 @@ class E2eeClient(context: Context, private val api: RelayApi) {
             publishIdentity()
             status = api.keyStatus() // the server has dropped the old one-time keys; read the fresh count
         }
+        rotateSignedPreKeyIfDue(status)
         if (status.low) {
             val room = status.maxOneTimePreKeys - status.oneTimePreKeys
             val count = minOf(TOP_UP_TARGET, room)
@@ -133,31 +138,35 @@ class E2eeClient(context: Context, private val api: RelayApi) {
     private fun createIdentity() {
         val identity = IdentityKeyPair.generate()
         val registrationId = KeyHelper.generateRegistrationId(false)
-        val now = System.currentTimeMillis()
-
-        val signedId = SIGNED_PREKEY_ID
-        val signedPair = ECKeyPair.generate()
-        val signed = SignedPreKeyRecord(
-            signedId,
-            now,
-            signedPair,
-            identity.privateKey.calculateSignature(signedPair.publicKey.serialize()),
-        )
-
-        val kyberId = KYBER_PREKEY_ID
-        val kyberPair = KEMKeyPair.generate(KEMKeyType.KYBER_1024)
-        val kyber = KyberPreKeyRecord(
-            kyberId,
-            now,
-            kyberPair,
-            identity.privateKey.calculateSignature(kyberPair.publicKey.serialize()),
-        )
-
+        makeSignedKeys(identity, SIGNED_PRE_KEY_FIRST_ID)
         // The identity is written last. Its presence marks the setup as complete, so a crash part-way
         // through leaves no identity and the next sync starts over.
-        store.storeSignedPreKey(signedId, signed)
-        store.storeKyberPreKey(kyberId, kyber)
         store.saveLocalIdentity(identity, registrationId)
+    }
+
+    /** Makes a signed pre-key and a Kyber pre-key with the same id, both signed by [identity]. */
+    private fun makeSignedKeys(identity: IdentityKeyPair, id: Int) {
+        val now = System.currentTimeMillis()
+        val signedPair = ECKeyPair.generate()
+        store.storeSignedPreKey(
+            id,
+            SignedPreKeyRecord(
+                id,
+                now,
+                signedPair,
+                identity.privateKey.calculateSignature(signedPair.publicKey.serialize()),
+            ),
+        )
+        val kyberPair = KEMKeyPair.generate(KEMKeyType.KYBER_1024)
+        store.storeKyberPreKey(
+            id,
+            KyberPreKeyRecord(
+                id,
+                now,
+                kyberPair,
+                identity.privateKey.calculateSignature(kyberPair.publicKey.serialize()),
+            ),
+        )
     }
 
     /** Uploads the local identity, signed pre-key and Kyber pre-key. Replaces whatever the server had. */
@@ -169,10 +178,39 @@ class E2eeClient(context: Context, private val api: RelayApi) {
             ApiIdentityUpload(
                 registrationId = store.localRegistrationId,
                 identityKey = identity.publicKey.serialize(),
-                signedPreKey = ApiSignedPreKey(signed.id, signed.keyPair.publicKey.serialize(), signed.signature),
-                kyberPreKey = ApiSignedPreKey(kyber.id, kyber.keyPair.publicKey.serialize(), kyber.signature),
+                signedPreKey = signedPreKeyOf(signed),
+                kyberPreKey = kyberOf(kyber),
             ),
         )
+    }
+
+    // ---- Rotation ------------------------------------------------------------------------
+
+    /**
+     * Rotates when the newest signed pre-key is older than [SIGNED_PRE_KEY_MAX_AGE_MS], or when the server
+     * serves a different signed pre-key than this phone holds (for example after an interrupted
+     * rotation). Old private keys are removed once they are past [OLD_KEY_KEEP_MS].
+     */
+    private fun rotateSignedPreKeyIfDue(status: ApiKeyStatus) {
+        val newest = store.loadSignedPreKeys().maxByOrNull { it.id } ?: return
+        val due = System.currentTimeMillis() - newest.timestamp >= SIGNED_PRE_KEY_MAX_AGE_MS
+        if (due) makeSignedKeys(store.identityKeyPair, newest.id + 1)
+        val current = store.loadSignedPreKeys().maxBy { it.id }
+        if (due || status.signedPreKeyId != current.id) {
+            val kyber = store.loadKyberPreKeys().maxBy { it.id }
+            api.rotateSignedPreKey(signedPreKeyOf(current), kyberOf(kyber))
+        }
+        pruneOldSignedKeys(current.id)
+    }
+
+    private fun pruneOldSignedKeys(currentId: Int) {
+        val cutoff = System.currentTimeMillis() - OLD_KEY_KEEP_MS
+        store.loadSignedPreKeys()
+            .filter { it.id != currentId && it.timestamp < cutoff }
+            .forEach { store.removeSignedPreKey(it.id) }
+        store.loadKyberPreKeys()
+            .filter { it.id != currentId && it.timestamp < cutoff }
+            .forEach { store.removeKyberPreKey(it.id) }
     }
 
     /** Makes [count] one-time pre-keys, keeps the private halves locally, and uploads the public halves. */
@@ -186,11 +224,20 @@ class E2eeClient(context: Context, private val api: RelayApi) {
         )
     }
 
+    private fun signedPreKeyOf(record: SignedPreKeyRecord) =
+        ApiSignedPreKey(record.id, record.keyPair.publicKey.serialize(), record.signature)
+
+    private fun kyberOf(record: KyberPreKeyRecord) =
+        ApiSignedPreKey(record.id, record.keyPair.publicKey.serialize(), record.signature)
+
     // ---- Session setup -----------------------------------------------------------------
 
     /**
      * Builds the sender side of a session from the peer's bundle. libsignal checks the signatures on
      * the signed and Kyber pre-keys here, so a forged bundle is refused.
+     *
+     * The ephemeral key is made here, inside libsignal. It is the "base key" of the session. It goes into
+     * the first PreKey message, and the receiver uses it to derive the same shared secret.
      */
     private fun startSession(address: SignalProtocolAddress, bundle: ApiBundle) {
         val oneTime = bundle.oneTimePreKey
@@ -226,8 +273,9 @@ class E2eeClient(context: Context, private val api: RelayApi) {
 
     private companion object {
         const val DEVICE_ID = 1
-        const val SIGNED_PREKEY_ID = 1
-        const val KYBER_PREKEY_ID = 1
+        const val SIGNED_PRE_KEY_FIRST_ID = 1
         const val TOP_UP_TARGET = 100
+        const val SIGNED_PRE_KEY_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+        const val OLD_KEY_KEEP_MS = 30L * 24 * 60 * 60 * 1000
     }
 }
