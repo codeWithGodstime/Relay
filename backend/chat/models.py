@@ -87,3 +87,53 @@ class PhoneVerification(models.Model):
     class Meta:
         ordering = ["-created_at", "-id"]
         indexes = [models.Index(fields=["phone", "created_at"])]
+
+
+class SignalIdentity(models.Model):
+    """
+    The public half of one account's libsignal keys. The private keys stay on the phone.
+    `identity_key` is the long-term key. `signed_prekey` and `kyber_prekey` are signed by it, so a
+    peer can check they came from this account. Values are base64 of the libsignal serialization.
+    """
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="signal_identity"
+    )
+    registration_id = models.PositiveIntegerField()
+    identity_key = models.CharField(max_length=64)
+    signed_prekey_id = models.PositiveIntegerField()
+    signed_prekey = models.CharField(max_length=64)
+    signed_prekey_signature = models.CharField(max_length=128)
+    kyber_prekey_id = models.PositiveIntegerField()
+    kyber_prekey = models.TextField()
+    kyber_prekey_signature = models.CharField(max_length=128)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class OneTimePreKey(models.Model):
+    """
+    A single-use EC pre-key. A peer who starts a session takes one (and it is deleted), which gives
+    that session forward secrecy. When none are left, peers can still start a session without one.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="one_time_prekeys"
+    )
+    key_id = models.PositiveIntegerField()
+    public_key = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [models.UniqueConstraint(fields=["user", "key_id"], name="unique_prekey_per_user")]
+
+
+class TypingState(models.Model):
+    """Last time `user` typed in `conversation`. Rows older than a few seconds mean "not typing"."""
+
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="typing_states")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="typing_states")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["conversation", "user"], name="unique_typing_per_user")]
