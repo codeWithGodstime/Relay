@@ -1,0 +1,135 @@
+# End-to-end encryption: how a message gets from one phone to another
+
+Relay uses the Signal Protocol (libsignal 0.86.5) for 1:1 chats. The server stores and relays
+ciphertext. It holds public keys and never a private key, session, or plaintext.
+
+Code:
+
+- Phone: `mobile/app/src/main/java/app/relay/crypto/E2eeClient.kt` (protocol steps),
+  `crypto/PersistentSignalStore.kt` (key storage), `data/MessageEnvelope.kt` (wire format),
+  `data/PlaintextCache.kt` (decrypted text).
+- Server: `backend/chat/views.py` (`SignalIdentityView`, `OneTimePreKeyUploadView`,
+  `PreKeyStatusView`, `PreKeyBundleView`, `TypingView`), models `SignalIdentity`, `OneTimePreKey`,
+  `TypingState`.
+
+## 1. The keys each phone makes
+
+Made once per install, on the phone, by `E2eeClient.createIdentity()`:
+
+| Key | Kind | Private part | Public part sent to server | Used for |
+|---|---|---|---|---|
+| Identity key pair | Long-term, Curve25519 | stays on phone | `identity_key` (33 bytes) | Who you are. Signs the other keys. |
+| Registration id | random 14-bit number | n/a | `registration_id` | Names this install. |
+| Signed pre-key | medium-term, Curve25519 | stays on phone | `signed_prekey` + signature | Half of the start-of-session key agreement. Signed by the identity key, so a sender can check it. |
+| Last-resort Kyber pre-key | post-quantum KEM (Kyber-1024) | stays on phone | `kyber_prekey` + signature | Post-quantum part of the start (PQXDH). Signed by the identity key. |
+| One-time pre-keys | Curve25519, many | stays on phone until used | `prekeys` (id + public key) | Gives the first message forward secrecy. Each is used once. |
+
+The signature is `identityPrivate.calculateSignature(publicKeyBytes)`. A sender checks it when
+it builds a session. A forged key is refused (verified in the round-trip check below).
+
+## 2. Publishing keys
+
+`E2eeClient.syncKeys()` runs at sign-in and then every 60 seconds (`MainShell`):
+
+1. If there is no local identity, create one (section 1). Identity is written last.
+2. `GET keys/status/`. If the server has no identity, or this is a new identity, `PUT keys/identity/`
+   sends the identity key, registration id, signed pre-key and Kyber pre-key. The server
+   deletes this account's old one-time pre-keys in the same step, because their private halves
+   belonged to the old install.
+3. Read the status again. If `low` is true (fewer than 20 one-time pre-keys left on the server),
+   make `min(100, 200 - remaining)` new one-time pre-keys, store each private half on the phone,
+   and `POST keys/prekeys/` with the public halves. The server caps the total at 200.
+
+So the server gets low when peers use up pre-keys, and the phone tops it up on its next check.
+
+## 3. Starting a session (sender)
+
+The first time Alice messages Bob, and no session exists yet:
+
+1. Alice `GET keys/bundle/<bob's phone>/`. The server returns Bob's identity key, registration id,
+   signed pre-key, Kyber pre-key and one one-time pre-key. It deletes that one-time pre-key, so
+   each is handed out once. If none are left, `one_time_prekey` is null and the session still works,
+   with less forward secrecy.
+2. Alice builds a `PreKeyBundle` from those values and calls
+   `SessionBuilder.process(bundle)`. libsignal verifies both signatures, then runs the key agreement
+   (X3DH combined with the Kyber KEM, PQXDH). Both sides end up with the same shared secrets.
+   Alice saves the session and Bob's identity key (trust on first use).
+
+## 4. Sending a message (Alice's phone)
+
+`E2eeClient.encrypt(bobPhone, text)`:
+
+1. Make sure a session exists (section 3).
+2. `SessionCipher.encrypt(textBytes)`. The first message in a session is a PreKey message (type 3).
+   It carries Alice's identity key, base key and the ids of the pre-keys she used, so Bob can
+   start his side. Later messages are Whisper messages (type 2) and use the Double Ratchet, which
+   gives a new message key for each message.
+3. Wrap the result in the envelope (`MessageEnvelope.wrap`):
+
+   ```json
+   {"v": 1, "type": 3, "body": "<base64 of the libsignal message>"}
+   ```
+
+4. `POST conversations/<id>/messages/` with `{"ciphertext": "<that JSON string>"}`. The server
+   stores the string as is.
+5. Alice caches the plaintext locally (`PlaintextCache`). She cannot decrypt her own ciphertext,
+   so this is how her sent messages still show.
+
+## 5. Receiving a message (Bob's phone)
+
+`E2eeClient.decrypt(senderPhone, ciphertext)`, run for each message in the conversation:
+
+1. Parse the envelope and read `type`.
+2. If type 3: `PreKeySignalMessage(body)`. `SessionCipher.decrypt` uses Bob's signed pre-key,
+   Kyber pre-key and the named one-time pre-key to start his side of the session. It then decrypts.
+   After success, Bob deletes that one-time pre-key from his store (`removePreKey`). It was
+   single-use.
+3. If type 2: `SignalMessage(body)`. `SessionCipher.decrypt` advances the ratchet. It derives the
+   key for this message, and keys for any skipped messages are kept in case they arrive late.
+4. Store the plaintext in `PlaintextCache`. A message decrypts only once: a second attempt is
+   rejected as a duplicate. This is why the chat screen reads from the cache and not by
+   decrypting again on each poll.
+
+## 6. Typing indicator
+
+- While Alice types, the composer calls `startTyping`. That is `POST conversations/<id>/typing/`,
+  at most once every 3 seconds.
+- Sending calls `stopTyping` (`DELETE`).
+- Bob's chat screen polls `GET conversations/<id>/typing/` every 2 seconds. It gets the other
+  participants who typed within the last 6 seconds, and shows "typing…" and a typing bubble.
+- Typing state is plain metadata: the server knows who is typing in which conversation. The
+  message content is still encrypted.
+
+## 7. What the server can and cannot read
+
+It can read: phone numbers, who messages whom and when, message sizes, typing times, and public
+keys with signatures.
+
+It cannot read: message text, identity or signed private keys, session state, or ratchet keys.
+A sender's trust in a key comes from the first key it saw for that number.
+
+## 8. Known gaps (not built yet)
+
+- **Changed keys.** If a peer's identity key changes (new install, or a server swap), sending is
+  refused with a message. There is no screen yet to compare safety numbers and accept a new key.
+  Until that is built, a reinstall breaks that chat for the other person.
+- **Private keys in app storage.** They are plain bytes in SharedPreferences. Move them into the
+  Android Keystore before release.
+- **One last-resort Kyber key.** Kyber pre-keys are not one-time. Making them one-time is a later step.
+- **Signed pre-key rotation.** The signed pre-key is never rotated.
+- **Group chats.** Not encrypted. Sending to a group is refused.
+- **Multi-device.** One device per account. A new install replaces the identity.
+- **Metadata.** The server sees who talks to whom. Sealed sender is not used.
+
+## 9. How it was checked
+
+- Backend: `manage.py check`, migrations check, and a scripted test of every key and typing
+  endpoint on a throwaway database (including the 400/401/404 cases).
+- Protocol: a JVM harness on the libsignal 0.86.5 library covered session setup, PreKey and
+  Whisper messages, one-time pre-key removal, a session with no one-time key, a replayed message,
+  and a forged signed pre-key. All passed.
+- End to end: a Java client, mirroring the phone code, ran against the Django dev server on a
+  scratch database. It registered users through the OTP flow, uploaded keys, built a session,
+  exchanged messages both ways, checked typing, and confirmed the low-water top-up. 13 checks
+  passed. The stored ciphertext contained no plaintext.
+- Android: `:app:compileDebugKotlin` passes. The app has not been run on a device or emulator.
