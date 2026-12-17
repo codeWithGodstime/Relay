@@ -153,9 +153,11 @@ class E2eeClient(context: Context, private val api: RelayApi) {
             identity.privateKey.calculateSignature(kyberPair.publicKey.serialize()),
         )
 
-        store.saveLocalIdentity(identity, registrationId)
+        // The identity is written last. Its presence marks the setup as complete, so a crash part-way
+        // through leaves no identity and the next sync starts over.
         store.storeSignedPreKey(signedId, signed)
         store.storeKyberPreKey(kyberId, kyber)
+        store.saveLocalIdentity(identity, registrationId)
     }
 
     /** Uploads the local identity, signed pre-key and Kyber pre-key. Replaces whatever the server had. */
