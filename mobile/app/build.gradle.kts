@@ -35,6 +35,68 @@ android {
         // libsignal-android needs core library desugaring on minSdk 26.
         isCoreLibraryDesugaringEnabled = true
     }
+
+    buildTypes {
+        release {
+            // Shrink and obfuscate the Kotlin and library code, and drop unused resources.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // Release ships the two phone ABIs. x86 and x86_64 are emulator-only, and each adds ~75 MB
+            // of libsignal. Debug builds keep all ABIs so the emulator still runs.
+            ndk {
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+            }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // libsignal ships a testing build of its native library. The app loads it only as a fallback
+            // (Native.loadNativeCode tries signal_jni_testing first, then signal_jni), so it is never used.
+            excludes += "**/libsignal_jni_testing.so"
+        }
+        resources {
+            // The libsignal-client jar carries desktop (JVM) natives: .dylib, .dll and .so for Mac, Windows
+            // and Linux. Android cannot load them, and they add about 100 MB to the APK.
+            excludes += listOf("**/*.dylib", "**/*.dll", "**/*.so")
+        }
+    }
+}
+
+// libsignal's native libraries ship with full debug info (about 65 MB of each 74 MB library), and AGP does
+// not strip them. After the native libs are merged (debug and release), strip them with the NDK's llvm-strip.
+// --strip-unneeded keeps the dynamic symbols the JNI calls depend on.
+tasks.matching { it.name == "mergeReleaseNativeLibs" || it.name == "mergeDebugNativeLibs" }.configureEach {
+    doLast {
+        val os = System.getProperty("os.name")
+        val host = when {
+            os.startsWith("Windows") -> "windows-x86_64"
+            os.startsWith("Mac") -> "darwin-x86_64"
+            else -> "linux-x86_64"
+        }
+        val exe = if (host.startsWith("windows")) ".exe" else ""
+        // The SDK comes from ANDROID_HOME, or from sdk.dir in local.properties (Android Studio writes it).
+        val sdk = System.getenv("ANDROID_HOME")?.let(::File)
+            ?: System.getenv("ANDROID_SDK_ROOT")?.let(::File)
+            ?: rootProject.file("local.properties").takeIf { it.exists() }?.readLines()
+                ?.firstOrNull { it.startsWith("sdk.dir=") }
+                ?.substringAfter("=")?.replace("\\:", ":")?.replace("\\\\", "\\")?.let(::File)
+        val ndk = sdk?.resolve("ndk")?.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
+        check(ndk != null) { "No Android NDK found under the SDK. Install it, or set ANDROID_HOME." }
+        val strip = ndk.resolve("toolchains/llvm/prebuilt/$host/bin/llvm-strip$exe")
+        check(strip.exists()) { "llvm-strip not found at $strip" }
+        outputs.files.asFileTree.matching { include("**/libsignal_jni.so") }.forEach { lib ->
+            val before = lib.length()
+            val process = ProcessBuilder(strip.path, "--strip-unneeded", lib.path).redirectErrorStream(true).start()
+            val log = process.inputStream.bufferedReader().readText()
+            check(process.waitFor() == 0) { "llvm-strip failed on ${lib.name}: $log" }
+            logger.lifecycle("Stripped ${lib.parentFile.name}/${lib.name}: ${before / 1_000_000} MB -> ${lib.length() / 1_000_000} MB")
+        }
+    }
 }
 
 kotlin {
