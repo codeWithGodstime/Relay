@@ -46,7 +46,7 @@ Design constraints that affect code:
 - **No file uploads** in the current scope. Do not add upload endpoints or media handling.
 - **Message types in scope:** replies, reactions, start conversation, and chat. Models and API should be shaped around these.
 - **Encryption:** libsignal handles session setup and message encryption on the client. The server relays ciphertext and must not need plaintext to route or store messages.
-- **Phone rules:** accept `0XXXXXXXXXX` (11 digits starting with 0) or `+234` followed by 10 digits. Store and display in `+234` form. Validation happens in the UI and on the server; the server is the authority.
+- **Phone rules:** the 10 digits after `+234` are the national number and do not start with 0 (e.g. `803 123 4567`). Also accept the same 10 digits alone, or a local `0XXXXXXXXXX` form. Store and display in `+234` form. Validation happens in the UI and on the server; the server is the authority.
 
 ## Stitch design source
 
