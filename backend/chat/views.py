@@ -4,9 +4,11 @@ from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from .models import Conversation, Device, Message
+from .models import Contact, Conversation, Device, Message
 from .otp import ResendTooSoon, check_code, issue_code, make_token
 from .serializers import (
+    ContactCreateSerializer,
+    ContactSerializer,
     ConversationSerializer,
     DeviceSerializer,
     MessageSerializer,
@@ -98,6 +100,39 @@ class DeviceListView(generics.ListCreateAPIView):
             device.save(update_fields=["last_seen_at"])
         code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
         return Response(DeviceSerializer(device).data, status=code)
+
+
+class ContactListCreateView(generics.ListCreateAPIView):
+    """
+    GET lists my contacts. POST adds a contact by phone number. The number must
+    belong to a registered Relay account.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+        return Contact.objects.filter(owner=self.request.user).select_related("contact")
+
+    def get_serializer_class(self):
+        return ContactCreateSerializer if self.request.method == "POST" else ContactSerializer
+
+    def create(self, request, *args, **kwargs):
+        serializer = ContactCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        phone = serializer.validated_data["phone"]
+        if phone == request.user.username:
+            return Response(
+                {"detail": "You can't add your own number."}, status=status.HTTP_400_BAD_REQUEST
+            )
+        contact_user = User.objects.filter(username=phone).first()
+        if contact_user is None:
+            return Response(
+                {"detail": "No Relay account for this number."}, status=status.HTTP_404_NOT_FOUND
+            )
+        contact, created = Contact.objects.get_or_create(owner=request.user, contact=contact_user)
+        if not created:
+            return Response({"detail": "Already in your contacts."}, status=status.HTTP_409_CONFLICT)
+        return Response(ContactSerializer(contact).data, status=status.HTTP_201_CREATED)
 
 
 class ConversationListView(generics.ListCreateAPIView):
