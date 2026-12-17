@@ -25,6 +25,8 @@ import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Error
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -54,20 +56,23 @@ import app.relay.ui.theme.Surface
 import app.relay.ui.theme.TextMuted
 import app.relay.ui.theme.TextPrimary
 
-enum class ContactsState { Loading, Empty, NoPermission, Populated }
+enum class ContactsState { Loading, Empty, NoPermission, Populated, Failed }
 
-/** Contacts: search, "On Relay" list, and the SMS invite row. */
+/** Contacts: search, "On Relay" list from the server, and the SMS invite row. */
 @Composable
 fun ContactsScreen(
     state: ContactsState,
     contacts: List<ContactPreview>,
     query: String,
+    /** Shown under the title when [state] is [ContactsState.Failed]. */
+    errorMessage: String,
     onQueryChange: (String) -> Unit,
     onOpenContact: (ContactPreview) -> Unit,
     /** Starts or opens a chat with a typed number, passed in +234 (E.164) form. */
     onMessageNumber: (String) -> Unit,
+    onAddContact: () -> Unit,
+    onRetry: () -> Unit,
     onInviteBySms: () -> Unit,
-    onInviteFriends: () -> Unit,
     onAllowAccess: () -> Unit,
     bottomBar: @Composable () -> Unit,
 ) {
@@ -84,7 +89,7 @@ fun ContactsScreen(
             TopAppBar(
                 title = { Text("Contacts", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.SemiBold) },
                 actions = {
-                    IconButton(onClick = onInviteFriends) { Icon(Icons.Filled.PersonAdd, contentDescription = "Add contact") }
+                    IconButton(onClick = onAddContact) { Icon(Icons.Filled.PersonAdd, contentDescription = "Add contact") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Background),
             )
@@ -113,13 +118,25 @@ fun ContactsScreen(
             }
 
             when (state) {
-                ContactsState.Loading -> Text("Loading contacts…", color = TextMuted, fontSize = 14.sp)
+                ContactsState.Loading -> Box(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = Primary, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
+                }
                 ContactsState.Empty -> EmptyState(
                     icon = Icons.Filled.Contacts,
                     title = "No contacts on Relay yet",
-                    body = "Invite your friends and family to start fast, reliable conversations on Relay.",
-                    actionLabel = "Invite friends",
-                    onAction = onInviteFriends,
+                    body = "Add a friend by their phone number to start a conversation.",
+                    actionLabel = "Add contact",
+                    onAction = onAddContact,
+                )
+                ContactsState.Failed -> EmptyState(
+                    icon = Icons.Filled.Error,
+                    title = "Couldn't load contacts",
+                    body = errorMessage.ifBlank { "Something went wrong. Try again." },
+                    actionLabel = "Try again",
+                    onAction = onRetry,
                 )
                 ContactsState.NoPermission -> EmptyState(
                     icon = Icons.Filled.Lock,

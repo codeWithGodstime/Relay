@@ -90,16 +90,8 @@ class RelayRepository(context: Context) {
         return saved.toContactPreview()
     }
 
-    /** Raw conversations, fetched once so the chats and contacts screens share them. */
+    /** Raw conversations for the chats tab and for finding an existing chat. */
     fun loadConversations(): List<ApiConversation> = api.conversations()
-
-    /** People from 1:1 conversations, de-duplicated by phone. */
-    fun contactsFrom(conversations: List<ApiConversation>): List<ContactPreview> =
-        conversations
-            .filter { !it.isGroup }
-            .mapNotNull { it.others().firstOrNull() }
-            .distinctBy { it.phone }
-            .map { ContactPreview(it.name, initialsOf(it.name), formatNgPhone(it.phone)) }
 
     /** Finds an existing 1:1 conversation with [phone], or starts one. */
     fun openDirect(phone: String, conversations: List<ApiConversation>): ChatPreview {

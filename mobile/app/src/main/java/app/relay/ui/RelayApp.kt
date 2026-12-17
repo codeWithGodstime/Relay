@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import app.relay.data.ChatPreview
+import app.relay.data.ContactException
 import app.relay.data.ContactPreview
 import app.relay.data.MessagePreview
 import app.relay.data.RelayRepository
@@ -24,6 +25,7 @@ import app.relay.ui.chats.ChatsScreen
 import app.relay.ui.chats.ChatsState
 import app.relay.ui.common.MainTab
 import app.relay.ui.common.RelayBottomBar
+import app.relay.ui.contacts.AddContactScreen
 import app.relay.ui.contacts.ContactsScreen
 import app.relay.ui.contacts.ContactsState
 import app.relay.ui.conversation.ConversationScreen
@@ -52,6 +54,7 @@ private suspend fun <T> background(block: () -> T): Result<T> =
     withContext(Dispatchers.IO) { runCatching { block() } }
 
 private fun Throwable.userMessage(): String = when {
+    this is ContactException -> message ?: "Something went wrong. Try again."
     this is ApiException && code == 401 -> "Incorrect phone or password."
     this is ApiException -> message ?: "Something went wrong. Try again."
     else -> "Something went wrong. Try again."
@@ -196,11 +199,17 @@ private fun MainShell(repo: RelayRepository, onLogout: () -> Unit) {
     var conversations by remember { mutableStateOf<List<ApiConversation>>(emptyList()) }
     var chats by remember { mutableStateOf<List<ChatPreview>>(emptyList()) }
     var chatsState by remember { mutableStateOf(ChatsState.Loading) }
-    var contacts by remember { mutableStateOf<List<ContactPreview>>(emptyList()) }
-    var contactsState by remember { mutableStateOf(ContactsState.Loading) }
     var reloadKey by remember { mutableIntStateOf(0) }
 
-    // Loads conversations, then previews and contacts derived from them.
+    var contacts by remember { mutableStateOf<List<ContactPreview>>(emptyList()) }
+    var contactsState by remember { mutableStateOf(ContactsState.Loading) }
+    var contactsError by remember { mutableStateOf("") }
+    var contactsKey by remember { mutableIntStateOf(0) }
+    var addingContact by remember { mutableStateOf(false) }
+    var addSaving by remember { mutableStateOf(false) }
+    var addError by remember { mutableStateOf<String?>(null) }
+
+    // Loads conversations and previews for the chats tab.
     LaunchedEffect(reloadKey) {
         background { repo.loadConversations() }
             .onSuccess { loaded ->
@@ -208,14 +217,28 @@ private fun MainShell(repo: RelayRepository, onLogout: () -> Unit) {
                 val previews = background { repo.loadChats(loaded) }
                 previews.onSuccess { chats = it; chatsState = if (it.isEmpty()) ChatsState.Empty else ChatsState.Populated }
                     .onFailure { chatsState = ChatsState.Offline }
-                contacts = repo.contactsFrom(loaded)
-                contactsState = if (contacts.isEmpty()) ContactsState.Empty else ContactsState.Populated
+            }
+            .onFailure { chatsState = ChatsState.Offline }
+    }
+
+    // Loads the saved contact list from the server. Runs at sign-in, on retry, and when the tab opens.
+    LaunchedEffect(contactsKey) {
+        contactsState = ContactsState.Loading
+        background { repo.loadContacts() }
+            .onSuccess {
+                contacts = it
+                contactsState = if (it.isEmpty()) ContactsState.Empty else ContactsState.Populated
             }
             .onFailure {
-                chatsState = ChatsState.Offline
-                // Contacts have no offline state; keep what was loaded, or show empty on first load.
-                if (contactsState == ContactsState.Loading) contactsState = ContactsState.Empty
+                contactsError = it.userMessage()
+                contactsState = ContactsState.Failed
             }
+    }
+
+    fun selectTab(next: MainTab) {
+        // Refresh the list each time the Contacts tab opens from another tab.
+        if (next == MainTab.Contacts && tab != MainTab.Contacts) contactsKey++
+        tab = next
     }
 
     val chat = openChat
@@ -231,7 +254,37 @@ private fun MainShell(repo: RelayRepository, onLogout: () -> Unit) {
         return
     }
 
-    val bottomBar: @Composable () -> Unit = { RelayBottomBar(selected = tab, onSelect = { tab = it }) }
+    if (addingContact) {
+        AddContactScreen(
+            saving = addSaving,
+            error = addError,
+            onBack = {
+                addingContact = false
+                addError = null
+            },
+            onSubmit = { e164 ->
+                addSaving = true
+                addError = null
+                scope.launch {
+                    background { repo.addContact(e164) }
+                        .onSuccess { saved ->
+                            addSaving = false
+                            addingContact = false
+                            // Show the new contact straight away, without waiting for a reload.
+                            contacts = contacts.filterNot { it.phone == saved.phone } + saved
+                            contactsState = ContactsState.Populated
+                        }
+                        .onFailure {
+                            addSaving = false
+                            addError = it.userMessage()
+                        }
+                }
+            },
+        )
+        return
+    }
+
+    val bottomBar: @Composable () -> Unit = { RelayBottomBar(selected = tab, onSelect = { selectTab(it) }) }
 
     fun openByNumber(e164: String) {
         scope.launch {
@@ -246,22 +299,27 @@ private fun MainShell(repo: RelayRepository, onLogout: () -> Unit) {
             state = chatsState,
             chats = chats,
             onOpenChat = { openChat = it },
-            onNewChat = { tab = MainTab.Contacts },
+            onNewChat = { selectTab(MainTab.Contacts) },
             onSearch = { /* Search is not built yet. */ },
-            onFindContacts = { tab = MainTab.Contacts },
+            onFindContacts = { selectTab(MainTab.Contacts) },
             bottomBar = bottomBar,
         )
         MainTab.Contacts -> ContactsScreen(
             state = contactsState,
             contacts = contacts,
             query = contactQuery,
+            errorMessage = contactsError,
             onQueryChange = { contactQuery = it },
             onOpenContact = { contact: ContactPreview ->
                 openByNumber(normalizeNgPhone(contact.phone) ?: contact.phone)
             },
             onMessageNumber = { e164 -> openByNumber(e164) },
+            onAddContact = {
+                addError = null
+                addingContact = true
+            },
+            onRetry = { contactsKey++ },
             onInviteBySms = { /* SMS invites are not built yet. */ },
-            onInviteFriends = { /* Not built yet. */ },
             onAllowAccess = { /* Device contact access is not built yet. */ },
             bottomBar = bottomBar,
         )
