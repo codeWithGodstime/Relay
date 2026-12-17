@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import app.relay.ui.common.pressable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,13 +17,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,7 +48,7 @@ import app.relay.ui.theme.Surface
 import app.relay.ui.theme.TextMuted
 import app.relay.ui.theme.TextPrimary
 
-/** Settings: profile card, four rows, and a red Log out row. */
+/** Settings: profile card, four rows, a red Delete account row, and a red Log out row. */
 @Composable
 fun SettingsScreen(
     name: String,
@@ -48,8 +56,35 @@ fun SettingsScreen(
     phone: String,
     onOpenRow: (String) -> Unit,
     onLogout: () -> Unit,
+    deleting: Boolean,
+    onDeleteAccount: () -> Unit,
     bottomBar: @Composable () -> Unit,
 ) {
+    var confirmDelete by remember { mutableStateOf(false) }
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { if (!deleting) confirmDelete = false },
+            title = { Text("Delete account?") },
+            text = {
+                Text(
+                    "This deletes your account, your messages, your encryption keys and your contacts from Relay. " +
+                        "It cannot be undone. Your chats with others stay on their phones without your messages.",
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !deleting,
+                    onClick = {
+                        confirmDelete = false
+                        onDeleteAccount()
+                    },
+                ) { Text("Delete", color = Error) }
+            },
+            dismissButton = {
+                TextButton(enabled = !deleting, onClick = { confirmDelete = false }) { Text("Cancel") }
+            },
+        )
+    }
     Scaffold(
         containerColor = Background,
         bottomBar = bottomBar,
@@ -96,7 +131,19 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .border(1.dp, Border, RoundedCornerShape(16.dp))
-                    .clickable(onClick = onLogout)
+                    .pressable(onClick = { if (!deleting) confirmDelete = true })
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Delete, contentDescription = null, tint = Error)
+                Spacer(Modifier.width(16.dp))
+                Text(if (deleting) "Deleting account…" else "Delete account", color = Error, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, Border, RoundedCornerShape(16.dp))
+                    .pressable(onClick = onLogout)
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -113,7 +160,7 @@ private fun SettingsRow(icon: ImageVector, label: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .pressable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

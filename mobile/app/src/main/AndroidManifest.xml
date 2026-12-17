@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 17 blocks connections to devices on the local network (such as a dev backend on the
+         computer) until the user allows it. Requested at runtime from the main shell. -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
 
     <application
         android:label="Relay"

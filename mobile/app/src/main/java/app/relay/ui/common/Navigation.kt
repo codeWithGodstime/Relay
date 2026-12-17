@@ -87,7 +87,7 @@ fun EmptyState(
 @Composable
 private fun Box64(icon: ImageVector) {
     androidx.compose.foundation.layout.Box(
-        modifier = Modifier.size(64.dp).background(PrimarySoft, CircleShape),
+        modifier = Modifier.popIn().size(64.dp).background(PrimarySoft, CircleShape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(32.dp))

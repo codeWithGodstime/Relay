@@ -1,7 +1,15 @@
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
-from .models import Contact, Conversation, Device, Message
+from .keys import (
+    EC_PUBLIC_KEY_LEN,
+    KYBER_PUBLIC_KEY_LEN,
+    MAX_REGISTRATION_ID,
+    MAX_UPLOAD_BATCH,
+    SIGNATURE_LEN,
+    decode_b64,
+)
+from .models import Contact, Conversation, Device, Message, Reaction
 from .otp import phone_from_token
 from .phone import normalize_ng_phone
 
@@ -128,11 +136,16 @@ class ContactSyncSerializer(serializers.Serializer):
 
 class ConversationSerializer(serializers.ModelSerializer):
     participants = UserSerializer(many=True, read_only=True)
+    last_message = serializers.SerializerMethodField()
 
     class Meta:
         model = Conversation
-        fields = ["id", "is_group", "title", "participants", "created_at"]
+        fields = ["id", "is_group", "title", "participants", "created_at", "last_message"]
         read_only_fields = ["id", "created_at"]
+
+    def get_last_message(self, conversation):
+        last = conversation.messages.select_related("sender").order_by("-id").first()
+        return MessageSerializer(last).data if last is not None else None
 
 
 class StartConversationSerializer(serializers.Serializer):
@@ -158,19 +171,97 @@ class StartConversationSerializer(serializers.Serializer):
         return attrs
 
 
+class ReactionSerializer(serializers.ModelSerializer):
+    user_id = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Reaction
+        fields = ["id", "user_id", "ciphertext", "created_at"]
+        read_only_fields = fields
+
+
+class ReactionWriteSerializer(serializers.Serializer):
+    """The encrypted emoji for the caller's reaction on one message."""
+
+    ciphertext = serializers.CharField(max_length=4096)
+
+
 class MessageSerializer(serializers.ModelSerializer):
     sender = UserSerializer(read_only=True)
     reply_to = serializers.PrimaryKeyRelatedField(
         queryset=Message.objects.all(), required=False, allow_null=True
     )
+    reactions = ReactionSerializer(many=True, read_only=True)
 
     class Meta:
         model = Message
-        fields = ["id", "conversation", "sender", "ciphertext", "reply_to", "created_at"]
-        read_only_fields = ["id", "conversation", "sender", "created_at"]
+        fields = ["id", "conversation", "sender", "ciphertext", "reply_to", "reactions", "created_at"]
+        read_only_fields = ["id", "conversation", "sender", "reactions", "created_at"]
 
     def validate_reply_to(self, value):
         conversation = self.context["conversation"]
         if value is not None and value.conversation_id != conversation.id:
             raise serializers.ValidationError("Reply target is in another conversation.")
         return value
+
+
+class Base64KeyField(serializers.CharField):
+    """A base64 string that must decode to exactly `length` bytes. Stored as sent."""
+
+    def __init__(self, length: int, **kwargs):
+        self.length = length
+        kwargs.setdefault("max_length", 4096)
+        super().__init__(**kwargs)
+
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data).strip()
+        try:
+            decode_b64(value, self.length)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
+        return value
+
+
+class SignedPreKeySerializer(serializers.Serializer):
+    id = serializers.IntegerField(min_value=0, max_value=2**24 - 1)
+    public_key = Base64KeyField(EC_PUBLIC_KEY_LEN)
+    signature = Base64KeyField(SIGNATURE_LEN)
+
+
+class KyberPreKeySerializer(serializers.Serializer):
+    id = serializers.IntegerField(min_value=0, max_value=2**24 - 1)
+    public_key = Base64KeyField(KYBER_PUBLIC_KEY_LEN)
+    signature = Base64KeyField(SIGNATURE_LEN)
+
+
+class SignalIdentitySerializer(serializers.Serializer):
+    """Input for `keys/identity/`: the identity key plus the signed and last-resort Kyber pre-keys."""
+
+    registration_id = serializers.IntegerField(min_value=1, max_value=MAX_REGISTRATION_ID)
+    identity_key = Base64KeyField(EC_PUBLIC_KEY_LEN)
+    signed_prekey = SignedPreKeySerializer()
+    kyber_prekey = KyberPreKeySerializer()
+
+
+class OneTimePreKeyItemSerializer(serializers.Serializer):
+    key_id = serializers.IntegerField(min_value=0, max_value=2**24 - 1)
+    public_key = Base64KeyField(EC_PUBLIC_KEY_LEN)
+
+
+class OneTimePreKeyUploadSerializer(serializers.Serializer):
+    prekeys = OneTimePreKeyItemSerializer(many=True, allow_empty=False)
+
+    def validate_prekeys(self, value):
+        if len(value) > MAX_UPLOAD_BATCH:
+            raise serializers.ValidationError(f"Upload at most {MAX_UPLOAD_BATCH} pre-keys at once.")
+        ids = [item["key_id"] for item in value]
+        if len(set(ids)) != len(ids):
+            raise serializers.ValidationError("Pre-key ids must be unique in one upload.")
+        return value
+
+
+class SignedPreKeyRotationSerializer(serializers.Serializer):
+    """Input for `keys/signed-prekey/`: a new signed pre-key and Kyber pre-key. One-time keys are not touched."""
+
+    signed_prekey = SignedPreKeySerializer()
+    kyber_prekey = KyberPreKeySerializer()

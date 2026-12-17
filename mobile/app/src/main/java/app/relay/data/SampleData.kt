@@ -20,6 +20,13 @@ data class ChatPreview(
     val phone: String = "",
 )
 
+/** One emoji on a message: how many people chose it, and whether it is this phone's own reaction. */
+data class ReactionChip(
+    val emoji: String,
+    val count: Int,
+    val mine: Boolean,
+)
+
 data class MessagePreview(
     val id: Long,
     val text: String,
@@ -27,7 +34,40 @@ data class MessagePreview(
     val time: String,
     val read: Boolean = false,
     val failed: Boolean = false,
-)
+    /** Epoch milliseconds when the message was sent. 0 when unknown (not yet sent, or unparsable). */
+    val sentAt: Long = 0L,
+    val reactions: List<ReactionChip> = emptyList(),
+    /** The emoji this phone reacted with, or null. */
+    val myReaction: String? = null,
+    /** Id of the message this one replies to, or null. The screen finds that message's text to quote it. */
+    val replyToId: Long? = null,
+    /** Emoji chosen by the other people in the chat, by user id. This phone's own choice is [myReaction]. */
+    val othersReactions: Map<Long, String> = emptyMap(),
+) {
+    /**
+     * This message with this phone's reaction set to [emoji] (or removed when null). Used to update the
+     * screen at once, before the server confirms.
+     */
+    fun withMyReaction(emoji: String?): MessagePreview =
+        copy(myReaction = emoji, reactions = chipsOf(othersReactions, emoji))
+
+    /** This message with another person's reaction set to [emoji], or removed when null. */
+    fun withReactionFrom(userId: Long, emoji: String?): MessagePreview {
+        val map = othersReactions.toMutableMap()
+        if (emoji == null) map.remove(userId) else map[userId] = emoji
+        return copy(othersReactions = map, reactions = chipsOf(map, myReaction))
+    }
+
+    companion object {
+        /** Each emoji once, with how many people picked it, and whether it is this phone's own. */
+        fun chipsOf(others: Map<Long, String>, mine: String?): List<ReactionChip> {
+            val counts = linkedMapOf<String, Int>()
+            others.values.forEach { counts[it] = (counts[it] ?: 0) + 1 }
+            if (mine != null) counts[mine] = (counts[mine] ?: 0) + 1
+            return counts.map { (emoji, count) -> ReactionChip(emoji, count, mine = emoji == mine) }
+        }
+    }
+}
 
 /** Initials for an avatar: first and last word, or the first two letters of one word. */
 fun initialsOf(name: String): String {

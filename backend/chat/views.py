@@ -1,12 +1,34 @@
+from datetime import timedelta
+
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
-from .models import Contact, Conversation, Device, Message
+from .keys import BUNDLE_DEVICE_ID, LOW_WATER_MARK, MAX_ONE_TIME_PREKEYS
+from .models import (
+    Contact,
+    Conversation,
+    Device,
+    Message,
+    OneTimePreKey,
+    Reaction,
+    SignalIdentity,
+    TypingState,
+)
 from .otp import ResendTooSoon, check_code, issue_code, make_token
 from .phone import normalize_ng_phone
+from .realtime import (
+    notify_conversation,
+    notify_conversation_changed,
+    notify_keys_low,
+    notify_message,
+    notify_reaction,
+    notify_typing,
+)
 from .serializers import (
     ContactCreateSerializer,
     ContactSerializer,
@@ -14,9 +36,14 @@ from .serializers import (
     ConversationSerializer,
     DeviceSerializer,
     MessageSerializer,
+    OneTimePreKeyUploadSerializer,
     OtpRequestSerializer,
     OtpVerifySerializer,
+    ReactionSerializer,
+    ReactionWriteSerializer,
     RegisterSerializer,
+    SignalIdentitySerializer,
+    SignedPreKeyRotationSerializer,
     StartConversationSerializer,
     UserSerializer,
 )
@@ -73,11 +100,37 @@ class OtpVerifyView(generics.GenericAPIView):
         return Response({"verification_token": make_token(phone)}, status=status.HTTP_200_OK)
 
 
-class MeView(generics.RetrieveAPIView):
+class MeView(generics.RetrieveDestroyAPIView):
+    """GET returns my account. DELETE deletes it, with my messages, keys, contacts and reactions."""
+
     serializer_class = UserSerializer
 
     def get_object(self):
         return self.request.user
+
+    def perform_destroy(self, user):
+        """
+        Removes the account and everything it wrote: its messages, keys, devices, contacts and reactions.
+        One-to-one threads end with the account, so they are removed for the other person too. In a group
+        the account is only taken out of the members, and the group stays for the rest.
+        """
+        with transaction.atomic():
+            mine = list(Conversation.objects.filter(participants=user))
+            direct = [c for c in mine if not c.is_group]
+            # The other person in each thread is told, on their socket, that the thread is gone.
+            direct_notice = [
+                (c.id, list(c.participants.exclude(pk=user.pk).values_list("pk", flat=True))) for c in direct
+            ]
+            Conversation.objects.filter(pk__in=[c.pk for c in direct]).delete()
+            group_ids = [c.pk for c in mine if c.is_group]
+            # The revoke signal closes this account's socket as the user row goes.
+            user.delete()
+            Conversation.objects.filter(participants=None).delete()
+            groups_left = list(Conversation.objects.filter(pk__in=group_ids))
+        for conversation_id, people in direct_notice:
+            notify_conversation_changed(people, conversation_id)
+        for conversation in groups_left:
+            notify_conversation(conversation)
 
 
 class DeviceListView(generics.ListCreateAPIView):
@@ -192,6 +245,7 @@ class ConversationListView(generics.ListCreateAPIView):
             created_by=request.user,
         )
         conversation.participants.set(users)
+        notify_conversation(conversation)
         return Response(ConversationSerializer(conversation).data, status=status.HTTP_201_CREATED)
 
 
@@ -207,7 +261,11 @@ class MessageListCreateView(generics.ListCreateAPIView):
         )
 
     def get_queryset(self):
-        return Message.objects.filter(conversation=self._conversation()).select_related("sender")
+        return (
+            Message.objects.filter(conversation=self._conversation())
+            .select_related("sender")
+            .prefetch_related("reactions")
+        )
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -216,4 +274,267 @@ class MessageListCreateView(generics.ListCreateAPIView):
         return context
 
     def perform_create(self, serializer):
-        serializer.save(conversation=self._conversation(), sender=self.request.user)
+        message = serializer.save(conversation=self._conversation(), sender=self.request.user)
+        notify_message(message)
+
+
+class ReactionView(generics.GenericAPIView):
+    """
+    The caller's reaction to one message. PUT sets it (replacing any earlier one), DELETE removes it.
+    The body is `{"ciphertext": "..."}`, the emoji encrypted for the other person. Only participants
+    can react, and only in one-to-one chats: group chats are not end-to-end encrypted yet.
+    """
+
+    permission_classes = [IsAuthenticated]
+    serializer_class = ReactionWriteSerializer
+
+    def _message(self):
+        conversation = get_object_or_404(
+            Conversation, pk=self.kwargs["conversation_id"], participants=self.request.user
+        )
+        message = get_object_or_404(Message, pk=self.kwargs["message_id"], conversation=conversation)
+        return conversation, message
+
+    def put(self, request, *args, **kwargs):
+        conversation, message = self._message()
+        if conversation.is_group:
+            return Response(
+                {"detail": "Reactions are only available in one-to-one chats for now."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reaction, _ = Reaction.objects.update_or_create(
+            message=message,
+            user=request.user,
+            defaults={"ciphertext": serializer.validated_data["ciphertext"]},
+        )
+        notify_reaction(conversation, message, request.user, reaction.id, reaction.ciphertext)
+        return Response(ReactionSerializer(reaction).data, status=status.HTTP_200_OK)
+
+    def delete(self, request, *args, **kwargs):
+        conversation, message = self._message()
+        deleted, _ = Reaction.objects.filter(message=message, user=request.user).delete()
+        if deleted:
+            notify_reaction(conversation, message, request.user, 0, None)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SignalIdentityView(generics.GenericAPIView):
+    """
+    PUT uploads this account's public identity: registration id, identity key, signed pre-key and
+    last-resort Kyber pre-key. Re-sending replaces the previous set (a fresh install generates new keys).
+    GET returns whether the identity is uploaded.
+    """
+
+    serializer_class = SignalIdentitySerializer
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, *args, **kwargs):
+        identity = SignalIdentity.objects.filter(user=request.user).first()
+        return Response({"uploaded": identity is not None})
+
+    def put(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        with transaction.atomic():
+            SignalIdentity.objects.update_or_create(
+                user=request.user,
+                defaults={
+                    "registration_id": data["registration_id"],
+                    "identity_key": data["identity_key"],
+                    "signed_prekey_id": data["signed_prekey"]["id"],
+                    "signed_prekey": data["signed_prekey"]["public_key"],
+                    "signed_prekey_signature": data["signed_prekey"]["signature"],
+                    "kyber_prekey_id": data["kyber_prekey"]["id"],
+                    "kyber_prekey": data["kyber_prekey"]["public_key"],
+                    "kyber_prekey_signature": data["kyber_prekey"]["signature"],
+                },
+            )
+            # The old one-time pre-keys belong to the previous identity. Their private halves are gone.
+            OneTimePreKey.objects.filter(user=request.user).delete()
+        return Response({"uploaded": True}, status=status.HTTP_200_OK)
+
+
+class SignedPreKeyRotateView(generics.GenericAPIView):
+    """
+    PUT replaces the signed pre-key and the last-resort Kyber pre-key. The phone does this about once a
+    week. The id must be new, so an old signed key is never reused. One-time pre-keys are kept.
+    """
+
+    serializer_class = SignedPreKeyRotationSerializer
+    permission_classes = [IsAuthenticated]
+
+    def put(self, request, *args, **kwargs):
+        identity = SignalIdentity.objects.filter(user=request.user).first()
+        if identity is None:
+            return Response(
+                {"detail": "Upload your identity keys first."}, status=status.HTTP_404_NOT_FOUND
+            )
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        signed = serializer.validated_data["signed_prekey"]
+        kyber = serializer.validated_data["kyber_prekey"]
+        if signed["id"] == identity.signed_prekey_id:
+            return Response(
+                {"signed_prekey": ["Use a new id for the rotated signed pre-key."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        identity.signed_prekey_id = signed["id"]
+        identity.signed_prekey = signed["public_key"]
+        identity.signed_prekey_signature = signed["signature"]
+        identity.kyber_prekey_id = kyber["id"]
+        identity.kyber_prekey = kyber["public_key"]
+        identity.kyber_prekey_signature = kyber["signature"]
+        identity.save()  # updated_at moves forward; /keys/status/ reports it
+        return Response(
+            {"signed_prekey_id": identity.signed_prekey_id, "updated_at": identity.updated_at},
+            status=status.HTTP_200_OK,
+        )
+
+
+class OneTimePreKeyUploadView(generics.GenericAPIView):
+    """
+    POST adds one-time pre-keys. Ids already stored are skipped, so a retry is safe. Refuses an upload
+    that would take the account past MAX_ONE_TIME_PREKEYS.
+    """
+
+    serializer_class = OneTimePreKeyUploadSerializer
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        items = serializer.validated_data["prekeys"]
+        existing = OneTimePreKey.objects.filter(user=request.user).count()
+        if existing + len(items) > MAX_ONE_TIME_PREKEYS:
+            return Response(
+                {"detail": f"At most {MAX_ONE_TIME_PREKEYS} one-time pre-keys can be stored."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        OneTimePreKey.objects.bulk_create(
+            [
+                OneTimePreKey(user=request.user, key_id=item["key_id"], public_key=item["public_key"])
+                for item in items
+            ],
+            ignore_conflicts=True,
+        )
+        remaining = OneTimePreKey.objects.filter(user=request.user).count()
+        return Response({"remaining": remaining}, status=status.HTTP_201_CREATED)
+
+
+class PreKeyStatusView(generics.GenericAPIView):
+    """
+    Tells the phone whether to upload more one-time pre-keys. `low` is true when fewer than
+    LOW_WATER_MARK remain. The phone calls this on start and periodically, and uploads when `low` is true.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, *args, **kwargs):
+        remaining = OneTimePreKey.objects.filter(user=request.user).count()
+        identity = SignalIdentity.objects.filter(user=request.user).first()
+        return Response(
+            {
+                "identity_uploaded": identity is not None,
+                "signed_prekey_id": identity.signed_prekey_id if identity else None,
+                "signed_prekey_updated_at": identity.updated_at if identity else None,
+                "one_time_prekeys": remaining,
+                "low": remaining < LOW_WATER_MARK,
+                "low_water_mark": LOW_WATER_MARK,
+                "max_one_time_prekeys": MAX_ONE_TIME_PREKEYS,
+            }
+        )
+
+
+class PreKeyBundleView(generics.GenericAPIView):
+    """
+    GET /keys/bundle/<phone>/ returns what a sender needs to start a session with that number.
+    It takes one one-time pre-key and deletes it, so each one is handed out once. If none are
+    left, `one_time_prekey` is null and the session still works, with less forward secrecy.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, phone, *args, **kwargs):
+        try:
+            normalized = normalize_ng_phone(phone)
+        except ValueError as exc:
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        user = User.objects.filter(username=normalized).first()
+        identity = SignalIdentity.objects.filter(user=user).first() if user else None
+        if identity is None:
+            return Response(
+                {"detail": "This contact has no encryption keys yet, or no Relay account."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        with transaction.atomic():
+            one_time = OneTimePreKey.objects.select_for_update().filter(user=user).first()
+            if one_time is not None:
+                one_time.delete()
+                if OneTimePreKey.objects.filter(user=user).count() < LOW_WATER_MARK:
+                    notify_keys_low(user.pk)
+        return Response(
+            {
+                "device_id": BUNDLE_DEVICE_ID,
+                "registration_id": identity.registration_id,
+                "identity_key": identity.identity_key,
+                "signed_prekey": {
+                    "id": identity.signed_prekey_id,
+                    "public_key": identity.signed_prekey,
+                    "signature": identity.signed_prekey_signature,
+                },
+                "kyber_prekey": {
+                    "id": identity.kyber_prekey_id,
+                    "public_key": identity.kyber_prekey,
+                    "signature": identity.kyber_prekey_signature,
+                },
+                "one_time_prekey": (
+                    {"id": one_time.key_id, "public_key": one_time.public_key} if one_time else None
+                ),
+            }
+        )
+
+
+TYPING_WINDOW = timedelta(seconds=6)
+
+
+class TypingView(generics.GenericAPIView):
+    """
+    Typing state for one conversation. POST says "I'm typing" (the phone sends it while the user is
+    typing, at most every few seconds). DELETE clears it, for example when the message is sent. GET
+    lists the other participants who typed in the last TYPING_WINDOW. Only participants can use it.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def _conversation(self):
+        return get_object_or_404(
+            Conversation, pk=self.kwargs["conversation_id"], participants=self.request.user
+        )
+
+    def get(self, request, *args, **kwargs):
+        conversation = self._conversation()
+        cutoff = timezone.now() - TYPING_WINDOW
+        typing = (
+            TypingState.objects.filter(conversation=conversation, updated_at__gte=cutoff)
+            .exclude(user=request.user)
+            .select_related("user")
+        )
+        return Response(
+            {"typing": [{"id": t.user_id, "name": t.user.first_name} for t in typing]}
+        )
+
+    def post(self, request, *args, **kwargs):
+        conversation = self._conversation()
+        state, _ = TypingState.objects.get_or_create(conversation=conversation, user=request.user)
+        state.save(update_fields=["updated_at"])
+        notify_typing(conversation, request.user, True)
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def delete(self, request, *args, **kwargs):
+        conversation = self._conversation()
+        TypingState.objects.filter(conversation=conversation, user=request.user).delete()
+        notify_typing(conversation, request.user, False)
+        return Response(status=status.HTTP_204_NO_CONTENT)

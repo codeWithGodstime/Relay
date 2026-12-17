@@ -20,6 +20,19 @@ data class ApiConversation(
     val title: String,
     val participants: List<ApiUser>,
     val createdAt: String,
+    /** The newest message in the thread, so the chats list needs no second request. Null when empty. */
+    val lastMessage: ApiMessage? = null,
+)
+
+/** One row from `contacts/sync/`. [name] is the server's name for the number, or null when it is not on Relay. */
+data class ApiContactMatch(val phone: String, val onRelay: Boolean, val name: String?)
+
+/** One person's reaction on a message. [ciphertext] is the emoji, encrypted for the other person in the chat. */
+data class ApiReaction(
+    val id: Long,
+    val userId: Long,
+    val ciphertext: String,
+    val createdAt: String,
 )
 
 data class ApiMessage(
@@ -29,6 +42,40 @@ data class ApiMessage(
     val ciphertext: String,
     val replyTo: Long?,
     val createdAt: String,
+    val reactions: List<ApiReaction> = emptyList(),
+)
+
+/** Server view of this account's pre-key stock. `low` means the phone should upload more one-time keys. */
+data class ApiKeyStatus(
+    val identityUploaded: Boolean,
+    /** Id of the signed pre-key the server currently serves, or null before the identity is uploaded. */
+    val signedPreKeyId: Int?,
+    val oneTimePreKeys: Int,
+    val low: Boolean,
+    val maxOneTimePreKeys: Int,
+)
+
+/** A signed pre-key or the Kyber pre-key: id, public key, and the identity key's signature over it. */
+data class ApiSignedPreKey(val id: Int, val publicKey: ByteArray, val signature: ByteArray)
+
+/** Everything this phone publishes so others can start a session with it. */
+data class ApiIdentityUpload(
+    val registrationId: Int,
+    val identityKey: ByteArray,
+    val signedPreKey: ApiSignedPreKey,
+    val kyberPreKey: ApiSignedPreKey,
+)
+
+data class ApiOneTimePreKey(val id: Int, val publicKey: ByteArray)
+
+/** What a sender gets from `keys/bundle/<phone>/`. [oneTimePreKey] is null when the peer has none left. */
+data class ApiBundle(
+    val deviceId: Int,
+    val registrationId: Int,
+    val identityKey: ByteArray,
+    val signedPreKey: ApiSignedPreKey,
+    val kyberPreKey: ApiSignedPreKey,
+    val oneTimePreKey: ApiOneTimePreKey?,
 )
 
 /**
@@ -62,6 +109,11 @@ class RelayApi(
 
     fun me(): ApiUser = parseUser(request("GET", "me/"))
 
+    /** Deletes this account on the server, with its messages, keys, contacts and reactions. */
+    fun deleteAccount() {
+        request("DELETE", "me/")
+    }
+
     fun conversations(): List<ApiConversation> {
         val array = JSONArray(request("GET", "conversations/"))
         return List(array.length()) { parseConversation(array.getJSONObject(it)) }
@@ -90,15 +142,134 @@ class RelayApi(
         return parseUser(request("POST", "contacts/", body))
     }
 
+    /**
+     * Checks numbers against Relay accounts. The server saves matches as contacts. Send at most 1000 numbers
+     * per call. Results are unique and sorted; invalid numbers and the caller's own number are left out.
+     */
+    fun syncContacts(phones: List<String>): List<ApiContactMatch> {
+        val body = JSONObject().put("phones", JSONArray(phones))
+        val results = JSONObject(request("POST", "contacts/sync/", body)).getJSONArray("results")
+        return List(results.length()) {
+            val row = results.getJSONObject(it)
+            ApiContactMatch(
+                phone = row.getString("phone"),
+                onRelay = row.getBoolean("on_relay"),
+                name = if (row.isNull("name")) null else row.getString("name"),
+            )
+        }
+    }
+
     fun messages(conversationId: Long): List<ApiMessage> {
         val array = JSONArray(request("GET", "conversations/$conversationId/messages/"))
         return List(array.length()) { parseMessage(array.getJSONObject(it)) }
     }
 
-    fun sendMessage(conversationId: Long, ciphertext: String): ApiMessage {
+    /** Posts an encrypted message over REST. Used only when the socket is closed; see [RealtimeClient.request]. */
+    fun sendMessage(conversationId: Long, ciphertext: String, replyTo: Long? = null): ApiMessage {
         val body = JSONObject().put("ciphertext", ciphertext)
+        if (replyTo != null) body.put("reply_to", replyTo)
         return parseMessage(JSONObject(request("POST", "conversations/$conversationId/messages/", body)))
     }
+
+    /** Sets this account's reaction on a message, replacing any earlier one. [ciphertext] is the encrypted emoji. */
+    fun putReaction(conversationId: Long, messageId: Long, ciphertext: String): ApiReaction {
+        val body = JSONObject().put("ciphertext", ciphertext)
+        return parseReaction(JSONObject(request("PUT", "conversations/$conversationId/messages/$messageId/reaction/", body)))
+    }
+
+    /** Removes this account's reaction from a message. Removing one that is not there is not an error. */
+    fun deleteReaction(conversationId: Long, messageId: Long) {
+        request("DELETE", "conversations/$conversationId/messages/$messageId/reaction/")
+    }
+
+    /** Whether the server has our identity and how many one-time pre-keys it holds. */
+    fun keyStatus(): ApiKeyStatus {
+        val json = JSONObject(request("GET", "keys/status/"))
+        return ApiKeyStatus(
+            identityUploaded = json.getBoolean("identity_uploaded"),
+            signedPreKeyId = if (json.isNull("signed_prekey_id")) null else json.getInt("signed_prekey_id"),
+            oneTimePreKeys = json.getInt("one_time_prekeys"),
+            low = json.getBoolean("low"),
+            maxOneTimePreKeys = json.getInt("max_one_time_prekeys"),
+        )
+    }
+
+    /** Records this phone model on the account. Repeating the same model only refreshes its last-seen time. */
+    fun registerDevice(model: String) {
+        request("POST", "devices/", JSONObject().put("model", model))
+    }
+
+    /** Publishes (or replaces) this phone's identity, signed pre-key and Kyber pre-key. */
+    fun uploadIdentity(upload: ApiIdentityUpload) {
+        val body = JSONObject()
+            .put("registration_id", upload.registrationId)
+            .put("identity_key", b64(upload.identityKey))
+            .put("signed_prekey", signedPreKeyJson(upload.signedPreKey))
+            .put("kyber_prekey", signedPreKeyJson(upload.kyberPreKey))
+        request("PUT", "keys/identity/", body)
+    }
+
+    /** Replaces the signed pre-key and Kyber pre-key on the server. One-time pre-keys are kept. */
+    fun rotateSignedPreKey(signed: ApiSignedPreKey, kyber: ApiSignedPreKey) {
+        val body = JSONObject()
+            .put("signed_prekey", signedPreKeyJson(signed))
+            .put("kyber_prekey", signedPreKeyJson(kyber))
+        request("PUT", "keys/signed-prekey/", body)
+    }
+
+    /** Adds one-time pre-keys. Returns how many the server holds afterwards. */
+    fun uploadPreKeys(keys: List<ApiOneTimePreKey>): Int {
+        val array = JSONArray()
+        keys.forEach { array.put(JSONObject().put("key_id", it.id).put("public_key", b64(it.publicKey))) }
+        return JSONObject(request("POST", "keys/prekeys/", JSONObject().put("prekeys", array))).getInt("remaining")
+    }
+
+    /** The keys needed to start a session with [phone]. The server hands out one one-time key per call. */
+    fun preKeyBundle(phone: String): ApiBundle {
+        val json = JSONObject(request("GET", "keys/bundle/$phone/"))
+        val oneTime = if (json.isNull("one_time_prekey")) null else json.getJSONObject("one_time_prekey").let {
+            ApiOneTimePreKey(id = it.getInt("id"), publicKey = unb64(it.getString("public_key")))
+        }
+        return ApiBundle(
+            deviceId = json.getInt("device_id"),
+            registrationId = json.getInt("registration_id"),
+            identityKey = unb64(json.getString("identity_key")),
+            signedPreKey = parseSignedPreKey(json.getJSONObject("signed_prekey")),
+            kyberPreKey = parseSignedPreKey(json.getJSONObject("kyber_prekey")),
+            oneTimePreKey = oneTime,
+        )
+    }
+
+    /** Says in a conversation that this user is typing. Send it again while typing; the server forgets after a few seconds. */
+    fun startTyping(conversationId: Long) {
+        request("POST", "conversations/$conversationId/typing/")
+    }
+
+    /** Clears the typing state, for example when the message is sent. */
+    fun stopTyping(conversationId: Long) {
+        request("DELETE", "conversations/$conversationId/typing/")
+    }
+
+    /** Names of the other participants who are typing in [conversationId] right now. */
+    fun typingNames(conversationId: Long): List<String> {
+        val array = JSONObject(request("GET", "conversations/$conversationId/typing/")).getJSONArray("typing")
+        return List(array.length()) { array.getJSONObject(it).getString("name") }
+    }
+
+    private fun signedPreKeyJson(key: ApiSignedPreKey): JSONObject = JSONObject()
+        .put("id", key.id)
+        .put("public_key", b64(key.publicKey))
+        .put("signature", b64(key.signature))
+
+    private fun parseSignedPreKey(json: JSONObject) = ApiSignedPreKey(
+        id = json.getInt("id"),
+        publicKey = unb64(json.getString("public_key")),
+        signature = unb64(json.getString("signature")),
+    )
+
+    private fun b64(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+    private fun unb64(text: String): ByteArray = Base64.decode(text, Base64.NO_WRAP)
 
     private fun request(
         method: String,
@@ -169,15 +340,35 @@ class RelayApi(
             title = json.optString("title", ""),
             participants = List(participants.length()) { parseUser(participants.getJSONObject(it)) },
             createdAt = json.getString("created_at"),
+            lastMessage = json.optJSONObject("last_message")?.let { parseMessage(it) },
         )
     }
 
-    private fun parseMessage(json: JSONObject) = ApiMessage(
+    /** A message from a socket answer or a REST body, in the same shape. */
+    fun messageFrom(json: JSONObject): ApiMessage = parseMessage(json)
+
+    /** A reaction from a socket answer or a REST body. */
+    fun reactionFrom(json: JSONObject): ApiReaction = parseReaction(json)
+
+    private fun parseReaction(json: JSONObject) = ApiReaction(
         id = json.getLong("id"),
-        conversationId = json.getLong("conversation"),
-        sender = parseUser(json.getJSONObject("sender")),
+        userId = json.getLong("user_id"),
         ciphertext = json.getString("ciphertext"),
-        replyTo = if (json.isNull("reply_to")) null else json.getLong("reply_to"),
         createdAt = json.getString("created_at"),
     )
+
+    private fun parseMessage(json: JSONObject): ApiMessage {
+        val reactions = json.optJSONArray("reactions")
+        return ApiMessage(
+            id = json.getLong("id"),
+            conversationId = json.getLong("conversation"),
+            sender = parseUser(json.getJSONObject("sender")),
+            ciphertext = json.getString("ciphertext"),
+            replyTo = if (json.isNull("reply_to")) null else json.getLong("reply_to"),
+            createdAt = json.getString("created_at"),
+            reactions = if (reactions == null) emptyList() else List(reactions.length()) {
+                parseReaction(reactions.getJSONObject(it))
+            },
+        )
+    }
 }

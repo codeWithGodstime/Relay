@@ -23,6 +23,13 @@ class SessionStore(context: Context) {
         get() = prefs.getString(KEY_NAME, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_NAME, value).apply()
 
+    /** Highest message id this phone has stored. The socket asks for anything newer when it reconnects. */
+    var lastMessageId: Long
+        get() = prefs.getLong(KEY_LAST_MESSAGE_ID, 0L)
+        set(value) {
+            if (value > lastMessageId) prefs.edit().putLong(KEY_LAST_MESSAGE_ID, value).apply()
+        }
+
     val isSignedIn: Boolean get() = phone.isNotEmpty() && password().isNotEmpty()
 
     fun saveCredentials(phone: String, password: String) {
@@ -47,5 +54,6 @@ class SessionStore(context: Context) {
         const val KEY_PHONE = "phone"
         const val KEY_NAME = "name"
         const val KEY_PASSWORD = "password"
+        const val KEY_LAST_MESSAGE_ID = "last_message_id"
     }
 }

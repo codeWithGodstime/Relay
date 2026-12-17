@@ -1,23 +1,34 @@
 package app.relay.data
 
 import android.util.Base64
+import org.json.JSONObject
 
 /**
- * Turns message text into the `ciphertext` string the backend stores, and back.
+ * The `ciphertext` string the backend stores: a small JSON object around one libsignal message.
  *
- * WARNING: this is NOT encryption. It is base64 of the UTF-8 text, so the server can read every
- * message. It exists so the send and receive path works end to end. Replace the body of [seal]
- * and [open] with libsignal sessions (see CLAUDE.md, "Open decisions") before any real use.
+ *   {"v": 1, "type": 3, "body": "<base64 of the serialized libsignal message>"}
+ *
+ * `type` is libsignal's CiphertextMessage type: 3 = PREKEY_TYPE (the first message of a session, it
+ * carries the keys the receiver needs to start it), 2 = WHISPER_TYPE (every later message). The server
+ * reads none of this. It only stores and returns the string.
  */
 object MessageEnvelope {
+    const val VERSION = 1
 
-    fun seal(text: String): String =
-        Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+    class Parsed(val type: Int, val body: ByteArray)
 
-    /** Returns the text, or null when the payload is not something this client produced. */
-    fun open(ciphertext: String): String? = try {
-        String(Base64.decode(ciphertext, Base64.DEFAULT), Charsets.UTF_8)
-    } catch (e: IllegalArgumentException) {
+    fun wrap(type: Int, body: ByteArray): String = JSONObject()
+        .put("v", VERSION)
+        .put("type", type)
+        .put("body", Base64.encodeToString(body, Base64.NO_WRAP))
+        .toString()
+
+    /** Returns the type and body, or null when the string is not an envelope of this version. */
+    fun unwrap(ciphertext: String): Parsed? = try {
+        val json = JSONObject(ciphertext)
+        if (json.getInt("v") != VERSION) null
+        else Parsed(json.getInt("type"), Base64.decode(json.getString("body"), Base64.NO_WRAP))
+    } catch (e: Exception) {
         null
     }
 }

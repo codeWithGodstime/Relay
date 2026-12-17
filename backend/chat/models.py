@@ -9,7 +9,11 @@ class Conversation(models.Model):
     is_group = models.BooleanField(default=False)
     title = models.CharField(max_length=120, blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="created_conversations"
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="created_conversations",
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -72,6 +76,24 @@ class Message(models.Model):
         indexes = [models.Index(fields=["conversation", "created_at"])]
 
 
+class Reaction(models.Model):
+    """
+    One reaction per person per message, in a 1:1 chat. `ciphertext` is the emoji, encrypted with the
+    same libsignal session as the message, so the server never learns which emoji was used. Changing a
+    reaction replaces the row; removing it deletes the row.
+    """
+
+    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="reactions")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reactions")
+    ciphertext = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["message", "user"], name="unique_reaction_per_user")]
+
+
 class PhoneVerification(models.Model):
     """
     A one-time code sent to a number during signup. Only a hash of the code is stored.
@@ -87,3 +109,53 @@ class PhoneVerification(models.Model):
     class Meta:
         ordering = ["-created_at", "-id"]
         indexes = [models.Index(fields=["phone", "created_at"])]
+
+
+class SignalIdentity(models.Model):
+    """
+    The public half of one account's libsignal keys. The private keys stay on the phone.
+    `identity_key` is the long-term key. `signed_prekey` and `kyber_prekey` are signed by it, so a
+    peer can check they came from this account. Values are base64 of the libsignal serialization.
+    """
+
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="signal_identity"
+    )
+    registration_id = models.PositiveIntegerField()
+    identity_key = models.CharField(max_length=64)
+    signed_prekey_id = models.PositiveIntegerField()
+    signed_prekey = models.CharField(max_length=64)
+    signed_prekey_signature = models.CharField(max_length=128)
+    kyber_prekey_id = models.PositiveIntegerField()
+    kyber_prekey = models.TextField()
+    kyber_prekey_signature = models.CharField(max_length=128)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class OneTimePreKey(models.Model):
+    """
+    A single-use EC pre-key. A peer who starts a session takes one (and it is deleted), which gives
+    that session forward secrecy. When none are left, peers can still start a session without one.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="one_time_prekeys"
+    )
+    key_id = models.PositiveIntegerField()
+    public_key = models.CharField(max_length=64)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [models.UniqueConstraint(fields=["user", "key_id"], name="unique_prekey_per_user")]
+
+
+class TypingState(models.Model):
+    """Last time `user` typed in `conversation`. Rows older than a few seconds mean "not typing"."""
+
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="typing_states")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="typing_states")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["conversation", "user"], name="unique_typing_per_user")]
