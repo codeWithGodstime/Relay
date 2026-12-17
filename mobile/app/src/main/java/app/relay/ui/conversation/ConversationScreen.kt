@@ -72,6 +72,7 @@ fun ConversationScreen(
     messages: List<MessagePreview>,
     typing: Boolean,
     onBack: () -> Unit,
+    onTyping: () -> Unit,
     onSend: (String) -> Unit,
     onRetry: (MessagePreview) -> Unit,
 ) {
@@ -114,7 +115,10 @@ fun ConversationScreen(
         bottomBar = {
             Composer(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = {
+                    draft = it
+                    if (it.isNotBlank()) onTyping()
+                },
                 onSend = {
                     val text = draft.trim()
                     if (text.isNotEmpty()) {

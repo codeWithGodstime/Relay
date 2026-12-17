@@ -360,6 +360,10 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
     // Local ids are negative so they never clash with server ids.
     var nextLocalId by remember { mutableLongStateOf(-1L) }
 
+    var typingNames by remember { mutableStateOf<List<String>>(emptyList()) }
+    // When we last told the server this user is typing. The server forgets after a few seconds.
+    var lastTypingSentAt by remember { mutableLongStateOf(0L) }
+
     suspend fun refresh() {
         background { repo.loadMessages(chat.conversationId) }
             .onSuccess { server ->
@@ -393,18 +397,39 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         }
     }
 
+    // Who else is typing. Checked more often than messages so the indicator feels live.
+    LaunchedEffect(chat.conversationId) {
+        while (isActive) {
+            typingNames = background { repo.typingNames(chat.conversationId) }.getOrDefault(emptyList())
+            delay(TYPING_POLL_MS)
+        }
+    }
+
     ConversationScreen(
         contactName = chat.name,
         contactInitials = chat.initials,
-        statusLine = if (chat.phone.isNotEmpty()) formatNgPhone(chat.phone) else "Group",
+        statusLine = when {
+            typingNames.isNotEmpty() -> "typing…"
+            chat.phone.isNotEmpty() -> formatNgPhone(chat.phone)
+            else -> "Group"
+        },
         state = state,
         messages = items,
-        typing = false,
+        typing = typingNames.isNotEmpty(),
         onBack = onBack,
+        onTyping = {
+            val now = System.currentTimeMillis()
+            if (now - lastTypingSentAt >= TYPING_SEND_INTERVAL_MS) {
+                lastTypingSentAt = now
+                scope.launch { background { repo.startTyping(chat.conversationId) } }
+            }
+        },
         onSend = { text ->
             val localId = nextLocalId--
             items = items + MessagePreview(id = localId, text = text, outgoing = true, time = "Sending")
             if (state == ConversationState.Empty) state = ConversationState.Populated
+            lastTypingSentAt = 0L
+            scope.launch { background { repo.stopTyping(chat.conversationId) } }
             attempt(localId, text)
         },
         onRetry = { message ->
@@ -416,3 +441,5 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
 
 private const val POLL_INTERVAL_MS = 4_000L
 private const val KEY_CHECK_INTERVAL_MS = 60_000L
+private const val TYPING_POLL_MS = 2_000L
+private const val TYPING_SEND_INTERVAL_MS = 3_000L
