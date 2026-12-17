@@ -120,6 +120,12 @@ class ContactCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(str(exc))
 
 
+class ContactSyncSerializer(serializers.Serializer):
+    """Input for matching the phone's address book. Invalid numbers are skipped, not rejected."""
+
+    phones = serializers.ListField(child=serializers.CharField(max_length=32), max_length=1000)
+
+
 class ConversationSerializer(serializers.ModelSerializer):
     participants = UserSerializer(many=True, read_only=True)
 

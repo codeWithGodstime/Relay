@@ -6,9 +6,11 @@ from rest_framework.response import Response
 
 from .models import Contact, Conversation, Device, Message
 from .otp import ResendTooSoon, check_code, issue_code, make_token
+from .phone import normalize_ng_phone
 from .serializers import (
     ContactCreateSerializer,
     ContactSerializer,
+    ContactSyncSerializer,
     ConversationSerializer,
     DeviceSerializer,
     MessageSerializer,
@@ -133,6 +135,40 @@ class ContactListCreateView(generics.ListCreateAPIView):
         if not created:
             return Response({"detail": "Already in your contacts."}, status=status.HTTP_409_CONFLICT)
         return Response(ContactSerializer(contact).data, status=status.HTTP_201_CREATED)
+
+
+class ContactSyncView(generics.GenericAPIView):
+    """
+    POST takes the numbers saved in the phone's address book. For each valid, unique number
+    it says whether a Relay account exists (`on_relay`). Matches are saved as my contacts.
+    Invalid numbers and my own number are left out of the results.
+    """
+
+    serializer_class = ContactSyncSerializer
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, *args, **kwargs):
+        serializer = ContactSyncSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        phones = set()
+        for raw in serializer.validated_data["phones"]:
+            try:
+                phones.add(normalize_ng_phone(raw))
+            except ValueError:
+                continue
+        phones.discard(request.user.username)
+        matched = {u.username: u for u in User.objects.filter(username__in=phones)}
+        for contact_user in matched.values():
+            Contact.objects.get_or_create(owner=request.user, contact=contact_user)
+        results = [
+            {
+                "phone": phone,
+                "on_relay": phone in matched,
+                "name": matched[phone].first_name if phone in matched else None,
+            }
+            for phone in sorted(phones)
+        ]
+        return Response({"results": results}, status=status.HTTP_200_OK)
 
 
 class ConversationListView(generics.ListCreateAPIView):
