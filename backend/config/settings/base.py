@@ -13,6 +13,8 @@ if TEST_OTP_CODE and not re.fullmatch(r"\d{6}", TEST_OTP_CODE):
     raise ImproperlyConfigured("RELAY_TEST_OTP_CODE must be exactly 6 digits.")
 
 INSTALLED_APPS = [
+    # daphne must come first so `runserver` serves HTTP and WebSockets over ASGI.
+    "daphne",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -20,6 +22,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "channels",
     "chat",
 ]
 
@@ -51,6 +54,12 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "config.wsgi.application"
+ASGI_APPLICATION = "config.asgi.application"
+
+# Real-time events (messages, typing, new chats) are pushed over WebSockets through this layer.
+# The in-memory layer only reaches sockets in the same process. Run one process, or switch to a
+# Redis layer (channels-redis) in production before scaling out.
+CHANNEL_LAYERS = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
 
 DATABASES = {
     "default": {

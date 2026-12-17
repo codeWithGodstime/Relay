@@ -1,0 +1,72 @@
+"""
+Real-time events. Each account has a channel group `user.<id>`. The server pushes an event to the
+groups of everyone who should see it. The REST views and the WebSocket consumer both use these helpers,
+so the two paths produce the same events.
+
+Events (what the phone receives over the socket):
+  chat.message      a new message was stored in a conversation
+  chat.typing       someone started or stopped typing
+  chat.conversation a conversation was created that includes this account
+"""
+
+from asgiref.sync import async_to_sync
+from channels.layers import get_channel_layer
+
+from .models import Conversation, TypingState
+
+
+def user_group(user_id: int) -> str:
+    return f"user.{user_id}"
+
+
+def _publish(user_ids, event: dict) -> None:
+    layer = get_channel_layer()
+    if layer is None:
+        return
+    for user_id in user_ids:
+        async_to_sync(layer.group_send)(user_group(user_id), event)
+
+
+def _participant_ids(conversation: Conversation) -> list[int]:
+    return list(conversation.participants.values_list("id", flat=True))
+
+
+def notify_message(message) -> None:
+    _publish(
+        _participant_ids(message.conversation),
+        {
+            "type": "chat.message",
+            "conversation_id": message.conversation_id,
+            "message_id": message.id,
+            "sender_id": message.sender_id,
+        },
+    )
+
+
+def notify_typing(conversation: Conversation, user, active: bool) -> None:
+    _publish(
+        _participant_ids(conversation),
+        {
+            "type": "chat.typing",
+            "conversation_id": conversation.id,
+            "user_id": user.pk,
+            "name": user.first_name,
+            "active": active,
+        },
+    )
+
+
+def notify_conversation(conversation: Conversation) -> None:
+    _publish(
+        _participant_ids(conversation),
+        {"type": "chat.conversation", "conversation_id": conversation.id},
+    )
+
+
+def set_typing(conversation: Conversation, user, active: bool) -> None:
+    """Stores the typing state the REST GET reads. Clearing deletes the row."""
+    if active:
+        state, _ = TypingState.objects.get_or_create(conversation=conversation, user=user)
+        state.save(update_fields=["updated_at"])
+    else:
+        TypingState.objects.filter(conversation=conversation, user=user).delete()

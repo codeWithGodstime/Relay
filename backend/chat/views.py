@@ -12,6 +12,7 @@ from .keys import BUNDLE_DEVICE_ID, LOW_WATER_MARK, MAX_ONE_TIME_PREKEYS
 from .models import Contact, Conversation, Device, Message, OneTimePreKey, SignalIdentity, TypingState
 from .otp import ResendTooSoon, check_code, issue_code, make_token
 from .phone import normalize_ng_phone
+from .realtime import notify_conversation, notify_message, notify_typing
 from .serializers import (
     ContactCreateSerializer,
     ContactSerializer,
@@ -200,6 +201,7 @@ class ConversationListView(generics.ListCreateAPIView):
             created_by=request.user,
         )
         conversation.participants.set(users)
+        notify_conversation(conversation)
         return Response(ConversationSerializer(conversation).data, status=status.HTTP_201_CREATED)
 
 
@@ -224,7 +226,8 @@ class MessageListCreateView(generics.ListCreateAPIView):
         return context
 
     def perform_create(self, serializer):
-        serializer.save(conversation=self._conversation(), sender=self.request.user)
+        message = serializer.save(conversation=self._conversation(), sender=self.request.user)
+        notify_message(message)
 
 
 class SignalIdentityView(generics.GenericAPIView):
@@ -435,9 +438,11 @@ class TypingView(generics.GenericAPIView):
         conversation = self._conversation()
         state, _ = TypingState.objects.get_or_create(conversation=conversation, user=request.user)
         state.save(update_fields=["updated_at"])
+        notify_typing(conversation, request.user, True)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def delete(self, request, *args, **kwargs):
         conversation = self._conversation()
         TypingState.objects.filter(conversation=conversation, user=request.user).delete()
+        notify_typing(conversation, request.user, False)
         return Response(status=status.HTTP_204_NO_CONTENT)
