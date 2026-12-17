@@ -30,6 +30,8 @@ import java.util.UUID
  *  - `kyber/<id>`: the last-resort Kyber pre-key (private half).
  *  - `session/<name>:<device>`: a Double Ratchet session with one peer device.
  *  - `peer/<name>:<device>`: the identity key we trust for that peer (trust on first use).
+ *  - `pending/<name>:<device>`: a different key a known peer presented. Waits for the user to accept it.
+ *  - `verified/<name>:<device>`: a copy of the key the user checked in person (safety number).
  *  - `kyber_used/<kyberId>/<signedId>/<base key>`: a Kyber use marker, to refuse a reused base key.
  *  - `next_prekey_id`: counter for new one-time pre-key ids.
  *
@@ -94,8 +96,9 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
 
     /**
      * A peer's key is trusted if we have never seen one for that number, or it matches the one we saved.
-     * A changed key is refused, so the app never silently accepts a new key. Showing the user a way to
-     * confirm a changed key (safety numbers) is still to do.
+     * A different key is refused. It is kept as the peer's *pending* key, so the user can compare the new
+     * safety number and accept it on purpose (see [acceptPendingIdentity]). The app never accepts a new key
+     * by itself.
      */
     @Synchronized
     override fun isTrustedIdentity(
@@ -104,7 +107,54 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
         direction: IdentityKeyStore.Direction,
     ): Boolean {
         val saved = prefs.getString(PEER_PREFIX + address.key(), null) ?: return true
-        return IdentityKey(decode(saved)) == identityKey
+        if (IdentityKey(decode(saved)) == identityKey) return true
+        prefs.edit().putString(PENDING_PREFIX + address.key(), encode(identityKey.serialize())).apply()
+        return false
+    }
+
+    /** The new key a peer presented that we have not accepted yet, or null. */
+    @Synchronized
+    fun pendingIdentity(phone: String): IdentityKey? =
+        prefs.getString(PENDING_PREFIX + peerKey(phone), null)?.let { IdentityKey(decode(it)) }
+
+    /** The key we trust for [phone], or null when we have never seen one. */
+    @Synchronized
+    fun trustedIdentity(phone: String): IdentityKey? =
+        prefs.getString(PEER_PREFIX + peerKey(phone), null)?.let { IdentityKey(decode(it)) }
+
+    /**
+     * The user has compared the new safety number and accepts it. The pending key becomes the trusted key,
+     * and the old session is dropped, so the next message starts a fresh one with the new key.
+     */
+    @Synchronized
+    fun acceptPendingIdentity(phone: String): Boolean {
+        val pending = prefs.getString(PENDING_PREFIX + peerKey(phone), null) ?: return false
+        prefs.edit()
+            .putString(PEER_PREFIX + peerKey(phone), pending)
+            .remove(PENDING_PREFIX + peerKey(phone))
+            .apply()
+        deleteSession(SignalProtocolAddress(phone, DEFAULT_DEVICE_ID))
+        return true
+    }
+
+    /** Marks [phone]'s current key as checked in person. Clearing removes the mark. */
+    @Synchronized
+    fun setVerified(phone: String, verified: Boolean) {
+        val editor = prefs.edit()
+        if (verified) {
+            val saved = prefs.getString(PEER_PREFIX + peerKey(phone), null) ?: return
+            editor.putString(VERIFIED_PREFIX + peerKey(phone), saved)
+        } else {
+            editor.remove(VERIFIED_PREFIX + peerKey(phone))
+        }
+        editor.apply()
+    }
+
+    /** True when the key we trust for [phone] is the one the user marked as verified. */
+    @Synchronized
+    fun isVerified(phone: String): Boolean {
+        val verified = prefs.getString(VERIFIED_PREFIX + peerKey(phone), null) ?: return false
+        return verified == prefs.getString(PEER_PREFIX + peerKey(phone), null)
     }
 
     @Synchronized
@@ -254,6 +304,8 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
 
     private fun SignalProtocolAddress.key(): String = "$name:$deviceId"
 
+    private fun peerKey(phone: String): String = "$phone:$DEFAULT_DEVICE_ID"
+
     private fun encode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
 
     private fun decode(text: String): ByteArray = Base64.decode(text, Base64.NO_WRAP)
@@ -268,6 +320,8 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
         const val KYBER_USED_PREFIX = "kyber_used/"
         const val SESSION_PREFIX = "session/"
         const val PEER_PREFIX = "peer/"
+        const val PENDING_PREFIX = "pending/"
+        const val VERIFIED_PREFIX = "verified/"
         const val DEFAULT_DEVICE_ID = 1
     }
 }

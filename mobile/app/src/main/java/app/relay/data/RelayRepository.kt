@@ -70,6 +70,20 @@ class RelayRepository(context: Context) {
      */
     fun maintainKeys() = e2ee.syncKeys()
 
+    /** The safety number and key state for a 1:1 contact. Call from a background dispatcher. */
+    fun securityInfo(peerPhone: String): SecurityInfo = SecurityInfo(
+        code = e2ee.safetyNumber(session.phone, peerPhone),
+        verified = e2ee.isVerified(peerPhone),
+        keyChanged = e2ee.hasPendingKeyChange(peerPhone),
+        changedCode = e2ee.pendingSafetyNumber(session.phone, peerPhone),
+    )
+
+    /** Records that the user checked the safety number in person (or clears that record). */
+    fun setVerified(peerPhone: String, verified: Boolean) = e2ee.setVerified(peerPhone, verified)
+
+    /** The user compared the new safety number and accepts the contact's new key. */
+    fun acceptKeyChange(peerPhone: String): Boolean = e2ee.acceptKeyChange(peerPhone)
+
     /** Says whether [conversationId]'s other participants are typing. */
     fun typingNames(conversationId: Long): List<String> = api.typingNames(conversationId)
 

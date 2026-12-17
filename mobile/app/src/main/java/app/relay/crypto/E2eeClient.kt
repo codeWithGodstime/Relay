@@ -16,6 +16,7 @@ import org.signal.libsignal.protocol.SessionCipher
 import org.signal.libsignal.protocol.SignalProtocolAddress
 import org.signal.libsignal.protocol.UntrustedIdentityException
 import org.signal.libsignal.protocol.ecc.ECKeyPair
+import org.signal.libsignal.protocol.fingerprint.NumericFingerprintGenerator
 import org.signal.libsignal.protocol.ecc.ECPublicKey
 import org.signal.libsignal.protocol.kem.KEMKeyPair
 import org.signal.libsignal.protocol.kem.KEMKeyType
@@ -126,6 +127,51 @@ class E2eeClient(context: Context, private val api: RelayApi) {
         }
         return String(plain, StandardCharsets.UTF_8)
     }
+
+    // ---- Safety numbers ------------------------------------------------------------------
+
+    /**
+     * What the user compares with the other person: a 60-digit code made from both identity keys and both
+     * phone numbers. The two phones show the same code, so a match means no one is in the middle. Null when
+     * this phone has no key for [peerPhone] yet (no conversation started).
+     */
+    @Synchronized
+    fun safetyNumber(myPhone: String, peerPhone: String): String? {
+        val peerKey = store.trustedIdentity(peerPhone) ?: return null
+        return fingerprint(myPhone, peerPhone, peerKey)
+    }
+
+    /** The safety number for the new key a peer presented, or null when nothing is pending. */
+    @Synchronized
+    fun pendingSafetyNumber(myPhone: String, peerPhone: String): String? {
+        val pending = store.pendingIdentity(peerPhone) ?: return null
+        return fingerprint(myPhone, peerPhone, pending)
+    }
+
+    @Synchronized
+    fun hasPendingKeyChange(peerPhone: String): Boolean = store.pendingIdentity(peerPhone) != null
+
+    @Synchronized
+    fun isVerified(peerPhone: String): Boolean = store.isVerified(peerPhone)
+
+    @Synchronized
+    fun setVerified(peerPhone: String, verified: Boolean) = store.setVerified(peerPhone, verified)
+
+    /** The user accepted the new key after comparing codes. Returns false when nothing was pending. */
+    @Synchronized
+    fun acceptKeyChange(peerPhone: String): Boolean = store.acceptPendingIdentity(peerPhone)
+
+    private fun fingerprint(myPhone: String, peerPhone: String, peerKey: IdentityKey): String =
+        NumericFingerprintGenerator(FINGERPRINT_ITERATIONS)
+            .createFor(
+                FINGERPRINT_VERSION,
+                myPhone.toByteArray(StandardCharsets.UTF_8),
+                store.identityKeyPair.publicKey,
+                peerPhone.toByteArray(StandardCharsets.UTF_8),
+                peerKey,
+            )
+            .displayableFingerprint
+            .displayText
 
     /** Forgets every key and session on this phone. Used on sign-out. */
     @Synchronized
@@ -275,6 +321,9 @@ class E2eeClient(context: Context, private val api: RelayApi) {
         const val DEVICE_ID = 1
         const val SIGNED_PRE_KEY_FIRST_ID = 1
         const val TOP_UP_TARGET = 100
+        // Same parameters as Signal's numeric safety number: version 2, 5200 hash iterations.
+        const val FINGERPRINT_VERSION = 2
+        const val FINGERPRINT_ITERATIONS = 5200
         const val SIGNED_PRE_KEY_MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
         const val OLD_KEY_KEEP_MS = 30L * 24 * 60 * 60 * 1000
     }
