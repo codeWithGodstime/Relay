@@ -35,6 +35,11 @@ class ResendTooSoon(Exception):
 
 def issue_code(phone: str) -> None:
     """Creates a new code for `phone` and sends it. Raises ResendTooSoon if one was sent moments ago."""
+    if test_code():
+        # Test mode: nothing is sent. The fixed test code is accepted for any number instead.
+        logger.warning("Test OTP mode: no code sent to %s", phone)
+        return
+
     now = timezone.now()
     latest = PhoneVerification.objects.filter(phone=phone).first()
     if latest and now - latest.created_at < RESEND_WAIT:
@@ -58,9 +63,17 @@ def send_code(phone: str, code: str) -> None:
     raise RuntimeError("No SMS sender is configured for production.")
 
 
+def test_code() -> str:
+    """The fixed test code, or "" when test mode is off."""
+    return getattr(settings, "TEST_OTP_CODE", "") or ""
+
+
 def check_code(phone: str, code: str) -> bool:
     """True when `code` is the live code for `phone`. A wrong try counts against the code."""
-    record = PhoneVerification.objects.filter(phone=phone, consumed=False).first()
+    if test_code() and hmac.compare_digest(test_code(), code):
+        return True
+
+    record =PhoneVerification.objects.filter(phone=phone, consumed=False).first()
     if record is None or timezone.now() - record.created_at > CODE_TTL:
         return False
     if record.attempts >= MAX_ATTEMPTS:
