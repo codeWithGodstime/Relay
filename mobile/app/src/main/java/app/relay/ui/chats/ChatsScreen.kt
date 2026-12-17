@@ -130,7 +130,7 @@ private fun ConnectingBanner() {
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Text("Connecting…", color = Warning, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text("Can't reach Relay. Retrying…", color = Warning, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 

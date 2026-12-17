@@ -1,6 +1,7 @@
 package app.relay.data
 
 import android.content.Context
+import android.os.Build
 import app.relay.BuildConfig
 import app.relay.crypto.E2eeClient
 import app.relay.crypto.E2eeException
@@ -49,6 +50,7 @@ class RelayRepository(context: Context) {
      */
     fun signIn(phone: String, password: String): ApiUser {
         val previousPhone = session.phone
+        val previousPassword = session.password()
         session.saveCredentials(phone, password)
         try {
             val me = api.me()
@@ -58,9 +60,15 @@ class RelayRepository(context: Context) {
             session.name = me.name
             session.phone = me.phone
             runCatching { e2ee.syncKeys() }
+            runCatching { api.registerDevice(Build.MODEL) }
             return me
         } catch (e: Exception) {
-            session.clear()
+            // A failed attempt must not sign out the account already on this device.
+            if (previousPhone.isNotEmpty() && previousPassword.isNotEmpty()) {
+                session.saveCredentials(previousPhone, previousPassword)
+            } else {
+                session.clear()
+            }
             throw e
         }
     }
@@ -70,6 +78,9 @@ class RelayRepository(context: Context) {
      * when the server cannot be reached, so the caller can retry later.
      */
     fun maintainKeys() = e2ee.syncKeys()
+
+    /** Tells the server which phone model this account is using. Throws [ApiException] when the server is unreachable. */
+    fun registerDevice() = api.registerDevice(Build.MODEL)
 
     /** The safety number and key state for a 1:1 contact. Call from a background dispatcher. */
     fun securityInfo(peerPhone: String): SecurityInfo = SecurityInfo(

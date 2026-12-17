@@ -185,6 +185,11 @@ class RelayApi(
         )
     }
 
+    /** Records this phone model on the account. Repeating the same model only refreshes its last-seen time. */
+    fun registerDevice(model: String) {
+        request("POST", "devices/", JSONObject().put("model", model))
+    }
+
     /** Publishes (or replaces) this phone's identity, signed pre-key and Kyber pre-key. */
     fun uploadIdentity(upload: ApiIdentityUpload) {
         val body = JSONObject()

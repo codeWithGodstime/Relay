@@ -3,6 +3,7 @@ package app.relay.data
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.ContactsContract
 import androidx.core.content.ContextCompat
 
@@ -12,6 +13,13 @@ data class DeviceContact(val name: String, val phoneE164: String)
 /** True when the app may read the address book. */
 fun hasContactsPermission(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
+
+/** Android 17 (API 37) and later: may this app reach devices on the local network? Always true before that. */
+const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
+
+fun needsLocalNetworkPermission(context: Context): Boolean =
+    Build.VERSION.SDK_INT >= 37 &&
+        ContextCompat.checkSelfPermission(context, LOCAL_NETWORK_PERMISSION) != PackageManager.PERMISSION_GRANTED
 
 /**
  * Reads the device address book and returns each Nigerian number once, in +234 form.

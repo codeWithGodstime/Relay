@@ -39,7 +39,9 @@ import app.relay.data.ContactPreview
 import app.relay.data.MessagePreview
 import app.relay.data.RelayRepository
 import app.relay.data.generatePassword
+import app.relay.data.LOCAL_NETWORK_PERMISSION
 import app.relay.data.hasContactsPermission
+import app.relay.data.needsLocalNetworkPermission
 import app.relay.data.readDeviceContacts
 import app.relay.data.api.ApiConversation
 import app.relay.data.api.ApiException
@@ -276,6 +278,15 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
         }
     }
 
+    // Without local network access the app cannot reach the backend, so the chats stay offline. Ask once
+    // the shell opens; a grant reloads the chats at once (the chats also retry on their own).
+    val localNetworkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        reloadKey++
+    }
+    LaunchedEffect(Unit) {
+        if (needsLocalNetworkPermission(context)) localNetworkLauncher.launch(LOCAL_NETWORK_PERMISSION)
+    }
+
     // Real-time: the socket is open while signed in. A new message or conversation reloads the chat list.
     DisposableEffect(Unit) {
         repo.realtime.connect()
@@ -290,13 +301,15 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
     // Keeps this phone's encryption keys on the server: uploads the identity once, and tops up
     // one-time pre-keys whenever the server reports they are running low.
     LaunchedEffect(Unit) {
+        background { repo.registerDevice() } // records this phone model on the account; a failure is retried next launch
         while (isActive) {
             background { repo.maintainKeys() }
             delay(KEY_CHECK_INTERVAL_MS)
         }
     }
 
-    // Loads conversations and previews for the chats tab.
+    // Loads conversations and previews for the chats tab. A failure shows the offline banner and retries;
+    // it never signs the user out, so the account on this device stays signed in.
     LaunchedEffect(reloadKey) {
         background { repo.loadConversations() }
             .onSuccess { loaded ->
@@ -306,6 +319,13 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                     .onFailure { chatsState = ChatsState.Offline }
             }
             .onFailure { chatsState = ChatsState.Offline }
+    }
+
+    // While the server cannot be reached, retry the chats list every few seconds so it fills in by itself.
+    LaunchedEffect(chatsState, reloadKey) {
+        if (chatsState != ChatsState.Offline) return@LaunchedEffect
+        delay(OFFLINE_RETRY_MS)
+        reloadKey++
     }
 
     // Syncs the device address book with Relay and loads the saved contacts. Runs when the Contacts
@@ -488,9 +508,7 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
                 items = server + local
                 state = if (items.isEmpty()) ConversationState.Empty else ConversationState.Populated
             }
-            .onFailure {
-                state = ConversationState.Offline
-            }
+            .onFailure { state = ConversationState.Offline }
         reloadSecurity()
     }
 
@@ -627,6 +645,7 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
 
 // Fallback only. Real-time events refresh the chat at once; this catches anything missed while offline.
 private const val POLL_INTERVAL_MS = 10_000L
+private const val OFFLINE_RETRY_MS = 5_000L
 private const val TYPING_TTL_MS = 6_000L
 private const val TYPING_SEND_INTERVAL_MS = 3_000L
 private const val KEY_CHECK_INTERVAL_MS = 60_000L

@@ -25,6 +25,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
@@ -175,6 +182,14 @@ fun ConversationScreen(
         }
     }
 
+    // Taps on the thread, or a drag of it, close the keyboard, so the reader can always get it out of the way.
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+    fun hideKeyboard() {
+        keyboard?.hide()
+        focusManager.clearFocus()
+    }
+
     Scaffold(
         containerColor = Background,
         topBar = {
@@ -217,23 +232,9 @@ fun ConversationScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Background),
             )
         },
-        bottomBar = {
-            Composer(
-                value = draft,
-                onValueChange = {
-                    draft = it
-                    if (it.isNotBlank()) onTyping()
-                },
-                onSend = {
-                    val text = draft.trim()
-                    if (text.isNotEmpty()) {
-                        onSend(text)
-                        draft = ""
-                    }
-                },
-            )
-        },
     ) { padding ->
+        // The body sits between the top bar and the keyboard (Scaffold's padding includes the keyboard
+        // inset), so while typing the newest messages and the composer stay on screen.
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             AnimatedVisibility(
                 visible = state == ConversationState.Offline,
@@ -243,7 +244,28 @@ fun ConversationScreen(
                 ConnectingBanner()
             }
 
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    // A tap on the thread closes the keyboard. A drag only scrolls, so the reader can scroll
+                    // back through the thread while still typing.
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var moved = false
+                            var released = false
+                            while (!released) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.positionChange().getDistance() > viewConfiguration.touchSlop }) {
+                                    moved = true
+                                }
+                                released = event.changes.none { it.pressed }
+                            }
+                            if (!moved) hideKeyboard()
+                        }
+                    },
+            ) {
                 when (state) {
                     ConversationState.Loading -> LoadingBubbles()
                     ConversationState.Empty -> EmptyThread(contactInitials, contactName)
@@ -281,6 +303,21 @@ fun ConversationScreen(
                     }
                 }
             }
+
+            Composer(
+                value = draft,
+                onValueChange = {
+                    draft = it
+                    if (it.isNotBlank()) onTyping()
+                },
+                onSend = {
+                    val text = draft.trim()
+                    if (text.isNotEmpty()) {
+                        onSend(text)
+                        draft = ""
+                    }
+                },
+            )
         }
     }
 
@@ -358,7 +395,7 @@ private fun ConnectingBanner() {
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
-        Text("Connecting…", color = Warning, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text("Can't reach Relay. Retrying…", color = Warning, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
