@@ -11,6 +11,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/** A contact call failed. The message is written for the user and can be shown as is. */
+class ContactException(message: String) : Exception(message)
+
 /**
  * Blocking calls to the backend, mapped to UI previews. Call from a background dispatcher.
  */
@@ -68,6 +71,24 @@ class RelayRepository(context: Context) {
             )
         }
 
+    /** The signed-in user's saved contacts from the server. */
+    fun loadContacts(): List<ContactPreview> = api.listContacts().map { it.toContactPreview() }
+
+    /**
+     * Adds a contact by number. Accepts the same formats as sign-up and returns the saved contact.
+     * Throws [ContactException] with a message to show.
+     */
+    fun addContact(phone: String): ContactPreview {
+        val e164 = normalizeNgPhone(phone)
+            ?: throw ContactException("Enter a valid Nigerian number, e.g. 0803 123 4567")
+        val saved = try {
+            api.addContact(e164)
+        } catch (e: ApiException) {
+            throw ContactException(contactErrorMessage(e))
+        }
+        return saved.toContactPreview()
+    }
+
     /** Raw conversations, fetched once so the chats and contacts screens share them. */
     fun loadConversations(): List<ApiConversation> = api.conversations()
 
@@ -111,6 +132,24 @@ class RelayRepository(context: Context) {
         time = formatTime(createdAt),
         read = false,
     )
+
+    private fun ApiUser.toContactPreview() = ContactPreview(
+        name = name,
+        initials = initialsOf(name),
+        phone = formatNgPhone(phone),
+    )
+
+    /** Keeps the server's wording for known cases and falls back to a plain message otherwise. */
+    private fun contactErrorMessage(e: ApiException): String {
+        val serverText = e.message?.takeIf { it.isNotBlank() }
+        return when (e.code) {
+            400 -> serverText ?: "Enter a valid Nigerian number, e.g. 0803 123 4567"
+            401 -> "Your session has ended. Sign in again."
+            404 -> serverText ?: "No Relay account for this number."
+            409 -> serverText ?: "Already in your contacts."
+            else -> serverText ?: "Something went wrong. Try again."
+        }
+    }
 
     private fun ApiConversation.others(): List<ApiUser> =
         participants.filter { it.id != myUserId }
