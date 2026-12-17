@@ -5,10 +5,13 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from .models import Conversation, Device, Message
+from .otp import ResendTooSoon, check_code, issue_code, make_token
 from .serializers import (
     ConversationSerializer,
     DeviceSerializer,
     MessageSerializer,
+    OtpRequestSerializer,
+    OtpVerifySerializer,
     RegisterSerializer,
     StartConversationSerializer,
     UserSerializer,
@@ -27,6 +30,43 @@ class RegisterView(generics.CreateAPIView):
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
         return Response(UserSerializer(user).data, status=status.HTTP_201_CREATED)
+
+
+class OtpRequestView(generics.GenericAPIView):
+    """Sends a six-digit code to a new number. Refuses numbers that already have an account."""
+
+    serializer_class = OtpRequestSerializer
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        phone = serializer.validated_data["phone"]
+        try:
+            issue_code(phone)
+        except ResendTooSoon:
+            return Response(
+                {"detail": "Wait a moment before asking for another code."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        return Response({"detail": "Code sent.", "expires_in": 300}, status=status.HTTP_200_OK)
+
+
+class OtpVerifyView(generics.GenericAPIView):
+    """Checks the code. On success returns a token that `register/` requires."""
+
+    serializer_class = OtpVerifySerializer
+    permission_classes = [AllowAny]
+    authentication_classes = []
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        phone = serializer.validated_data["phone"]
+        if not check_code(phone, serializer.validated_data["code"]):
+            return Response({"detail": "That code is incorrect."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"verification_token": make_token(phone)}, status=status.HTTP_200_OK)
 
 
 class MeView(generics.RetrieveAPIView):
