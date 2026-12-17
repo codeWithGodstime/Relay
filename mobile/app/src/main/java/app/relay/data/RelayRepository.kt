@@ -15,6 +15,12 @@ import java.util.Locale
 /** A contact call failed. The message is written for the user and can be shown as is. */
 class ContactException(message: String) : Exception(message)
 
+/** Result of matching device contacts: numbers on Relay, and numbers that are not. */
+data class ContactSync(val onRelay: List<ContactPreview>, val invite: List<ContactPreview>)
+
+/** Largest number of phones the server accepts in one `contacts/sync/` call. */
+const val SYNC_BATCH_SIZE = 1000
+
 /**
  * Blocking calls to the backend, mapped to UI previews. Call from a background dispatcher.
  */
@@ -88,6 +94,40 @@ class RelayRepository(context: Context) {
             throw ContactException(contactErrorMessage(e))
         }
         return saved.toContactPreview()
+    }
+
+    /**
+     * Checks device numbers against Relay. Returns the numbers on Relay and the rest, each with a
+     * display name: the server's name when on Relay, otherwise the device name. Sends at most
+     * [SYNC_BATCH_SIZE] numbers per call. Throws [ContactException] with a message to show.
+     */
+    fun syncDeviceContacts(contacts: List<DeviceContact>): ContactSync {
+        val deviceNames = contacts.associate { it.phoneE164 to it.name.trim() }
+        val onRelay = mutableListOf<ContactPreview>()
+        val invite = mutableListOf<ContactPreview>()
+        try {
+            contacts.map { it.phoneE164 }.chunked(SYNC_BATCH_SIZE).forEach { batch ->
+                api.syncContacts(batch).forEach { match ->
+                    val rawName = if (match.onRelay) {
+                        match.name?.trim()?.takeIf { it.isNotEmpty() } ?: deviceNames[match.phone].orEmpty()
+                    } else {
+                        deviceNames[match.phone].orEmpty()
+                    }
+                    val preview = ContactPreview(
+                        name = rawName.ifEmpty { formatNgPhone(match.phone) },
+                        initials = initialsOf(rawName),
+                        phone = formatNgPhone(match.phone),
+                    )
+                    if (match.onRelay) onRelay += preview else invite += preview
+                }
+            }
+        } catch (e: ApiException) {
+            throw ContactException(contactErrorMessage(e))
+        }
+        return ContactSync(
+            onRelay = onRelay.sortedBy { it.name.lowercase() },
+            invite = invite.sortedBy { it.name.lowercase() },
+        )
     }
 
     /** Raw conversations for the chats tab and for finding an existing chat. */

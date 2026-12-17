@@ -22,6 +22,9 @@ data class ApiConversation(
     val createdAt: String,
 )
 
+/** One row from `contacts/sync/`. [name] is the server's name for the number, or null when it is not on Relay. */
+data class ApiContactMatch(val phone: String, val onRelay: Boolean, val name: String?)
+
 data class ApiMessage(
     val id: Long,
     val conversationId: Long,
@@ -88,6 +91,23 @@ class RelayApi(
     fun addContact(phone: String): ApiUser {
         val body = JSONObject().put("phone", phone)
         return parseUser(request("POST", "contacts/", body))
+    }
+
+    /**
+     * Checks numbers against Relay accounts. The server saves matches as contacts. Send at most 1000 numbers
+     * per call. Results are unique and sorted; invalid numbers and the caller's own number are left out.
+     */
+    fun syncContacts(phones: List<String>): List<ApiContactMatch> {
+        val body = JSONObject().put("phones", JSONArray(phones))
+        val results = JSONObject(request("POST", "contacts/sync/", body)).getJSONArray("results")
+        return List(results.length()) {
+            val row = results.getJSONObject(it)
+            ApiContactMatch(
+                phone = row.getString("phone"),
+                onRelay = row.getBoolean("on_relay"),
+                name = if (row.isNull("name")) null else row.getString("name"),
+            )
+        }
     }
 
     fun messages(conversationId: Long): List<ApiMessage> {
