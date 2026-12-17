@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -71,7 +72,9 @@ fun ConversationScreen(
     state: ConversationState,
     messages: List<MessagePreview>,
     typing: Boolean,
+    keyChanged: Boolean,
     onBack: () -> Unit,
+    onOpenSecurity: () -> Unit,
     onTyping: () -> Unit,
     onSend: (String) -> Unit,
     onRetry: (MessagePreview) -> Unit,
@@ -93,7 +96,11 @@ fun ConversationScreen(
                     }
                 },
                 title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Tapping the name opens the security code for this contact.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable(onClick = onOpenSecurity),
+                    ) {
                         InitialsAvatar(initials = contactInitials, size = 40.dp)
                         Spacer(Modifier.width(12.dp))
                         Column {
@@ -105,7 +112,15 @@ fun ConversationScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Text(statusLine, color = if (state == ConversationState.Offline) Warning else Primary, fontSize = 12.sp, lineHeight = 16.sp)
+                            Text(
+                                when {
+                                    keyChanged -> "Security code changed"
+                                    else -> statusLine
+                                },
+                                color = if (keyChanged || state == ConversationState.Offline) Warning else Primary,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp,
+                            )
                         }
                     }
                 },

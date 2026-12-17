@@ -145,6 +145,20 @@ Typing and new messages travel over one WebSocket (section 6b). REST typing call
 - Scaling: the in-memory channel layer reaches only sockets in the same process. Run one process, or
   switch to a Redis channel layer before adding workers.
 
+## 6c. Safety numbers and changed keys
+
+The security code is a 60-digit number made from both identity keys and both phone numbers
+(`NumericFingerprintGenerator`, version 2, 5200 iterations). Both phones compute the same number, and it
+changes when either key changes.
+
+- **Showing it.** Tap a contact's name in the chat. The screen shows the code in 12 groups of five digits.
+- **Verifying.** The user compares the code in person or on a trusted call, then marks it "The codes match".
+  The app stores a copy of the verified key. The mark is lost if the contact's key changes.
+- **Key changed.** A known contact presenting a different identity key is refused. The new key is kept as
+  *pending*, the chat header shows "Security code changed", and the screen shows the new code.
+  Nothing trusts the new key until the user accepts it, which also clears the old session.
+- **Server.** The server never sees the code or the keys used to make it. Comparing codes is done outside Relay.
+
 ## 7. What the server can and cannot read
 
 It can read: phone numbers, who messages whom and when, message sizes, typing times, and public
@@ -155,8 +169,8 @@ A sender's trust in a key comes from the first key it saw for that number.
 
 ## 8. Known gaps (not built yet)
 
-- **Changed keys.** If a peer's identity key changes (new install, or a server swap), sending is
-  refused with a message. There is no screen yet to compare safety numbers and accept a new key.
+- **Changed keys.** Handled by the security code screen (section 8). Until the user accepts the new
+  key, sending is refused and incoming messages from that key stay unreadable.
   Until that is built, a reinstall breaks that chat for the other person.
 - **Private keys in app storage.** They are plain bytes in SharedPreferences. Move them into the
   Android Keystore before release.

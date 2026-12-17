@@ -12,7 +12,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import app.relay.crypto.E2eeException
+import app.relay.data.SecurityInfo
 import app.relay.data.api.RealtimeEvent
+import app.relay.ui.security.SecurityScreen
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateMapOf
 import app.relay.data.ChatPreview
@@ -380,6 +382,14 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
     // When we last told the server this user is typing. The server forgets after a few seconds.
     var lastTypingSentAt by remember { mutableLongStateOf(0L) }
 
+    var security by remember { mutableStateOf<SecurityInfo?>(null) }
+    var showSecurity by remember { mutableStateOf(false) }
+    // Safety number and key state for this contact. Groups have none.
+    suspend fun reloadSecurity() {
+        if (chat.phone.isEmpty()) return
+        security = background { repo.securityInfo(chat.phone) }.getOrNull()
+    }
+
     suspend fun refresh() {
         background { repo.loadMessages(chat.conversationId) }
             .onSuccess { server ->
@@ -391,6 +401,7 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
             .onFailure {
                 state = ConversationState.Offline
             }
+        reloadSecurity()
     }
 
     fun attempt(localId: Long, text: String) {
@@ -436,6 +447,27 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         }
     }
 
+    if (showSecurity && chat.phone.isNotEmpty()) {
+        SecurityScreen(
+            contactName = chat.name,
+            info = security,
+            onBack = { showSecurity = false },
+            onVerifiedChange = { verified ->
+                scope.launch {
+                    background { repo.setVerified(chat.phone, verified) }
+                    reloadSecurity()
+                }
+            },
+            onAcceptChange = {
+                scope.launch {
+                    background { repo.acceptKeyChange(chat.phone) }
+                    reloadSecurity()
+                }
+            },
+        )
+        return
+    }
+
     ConversationScreen(
         contactName = chat.name,
         contactInitials = chat.initials,
@@ -447,7 +479,9 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         state = state,
         messages = items,
         typing = typingNames.isNotEmpty(),
+        keyChanged = security?.keyChanged == true,
         onBack = onBack,
+        onOpenSecurity = { if (chat.phone.isNotEmpty()) showSecurity = true },
         onTyping = {
             val now = System.currentTimeMillis()
             if (now - lastTypingSentAt >= TYPING_SEND_INTERVAL_MS) {
