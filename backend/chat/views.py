@@ -1,12 +1,15 @@
+from datetime import timedelta
+
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from .keys import BUNDLE_DEVICE_ID, LOW_WATER_MARK, MAX_ONE_TIME_PREKEYS
-from .models import Contact, Conversation, Device, Message, OneTimePreKey, SignalIdentity
+from .models import Contact, Conversation, Device, Message, OneTimePreKey, SignalIdentity, TypingState
 from .otp import ResendTooSoon, check_code, issue_code, make_token
 from .phone import normalize_ng_phone
 from .serializers import (
@@ -353,3 +356,44 @@ class PreKeyBundleView(generics.GenericAPIView):
                 ),
             }
         )
+
+
+TYPING_WINDOW = timedelta(seconds=6)
+
+
+class TypingView(generics.GenericAPIView):
+    """
+    Typing state for one conversation. POST says "I'm typing" (the phone sends it while the user is
+    typing, at most every few seconds). DELETE clears it, for example when the message is sent. GET
+    lists the other participants who typed in the last TYPING_WINDOW. Only participants can use it.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def _conversation(self):
+        return get_object_or_404(
+            Conversation, pk=self.kwargs["conversation_id"], participants=self.request.user
+        )
+
+    def get(self, request, *args, **kwargs):
+        conversation = self._conversation()
+        cutoff = timezone.now() - TYPING_WINDOW
+        typing = (
+            TypingState.objects.filter(conversation=conversation, updated_at__gte=cutoff)
+            .exclude(user=request.user)
+            .select_related("user")
+        )
+        return Response(
+            {"typing": [{"id": t.user_id, "name": t.user.first_name} for t in typing]}
+        )
+
+    def post(self, request, *args, **kwargs):
+        conversation = self._conversation()
+        state, _ = TypingState.objects.get_or_create(conversation=conversation, user=request.user)
+        state.save(update_fields=["updated_at"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+    def delete(self, request, *args, **kwargs):
+        conversation = self._conversation()
+        TypingState.objects.filter(conversation=conversation, user=request.user).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

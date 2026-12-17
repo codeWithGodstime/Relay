@@ -16,6 +16,11 @@ urlpatterns = [
     path("keys/bundle/<str:phone>/", views.PreKeyBundleView.as_view(), name="keys-bundle"),
     path("conversations/", views.ConversationListView.as_view(), name="conversations"),
     path(
+        "conversations/<int:conversation_id>/typing/",
+        views.TypingView.as_view(),
+        name="typing",
+    ),
+    path(
         "conversations/<int:conversation_id>/messages/",
         views.MessageListCreateView.as_view(),
         name="messages",
