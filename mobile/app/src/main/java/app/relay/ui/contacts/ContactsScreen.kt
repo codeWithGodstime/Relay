@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import app.relay.ui.common.pressable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -164,7 +165,7 @@ fun ContactsScreen(
                         if (matchesOn.isNotEmpty()) {
                             item { SectionTitle("On Relay") }
                             items(matchesOn, key = { "on-${it.phone}" }) { contact ->
-                                OnRelayRow(contact, onClick = { onOpenContact(contact) })
+                                OnRelayRow(contact, onClick = { onOpenContact(contact) }, modifier = Modifier.animateItem())
                                 HorizontalDivider(color = Border)
                             }
                         } else if (state == ContactsState.Empty && !searching) {
@@ -235,11 +236,11 @@ private fun StatusBadge(label: String, onRelay: Boolean) {
 }
 
 @Composable
-private fun OnRelayRow(contact: ContactPreview, onClick: () -> Unit) {
+private fun OnRelayRow(contact: ContactPreview, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .pressable(onClick = onClick)
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -292,7 +293,7 @@ private fun NumberRow(number: String, onClick: () -> Unit) {
             .fillMaxWidth()
             .border(1.dp, Border, RoundedCornerShape(16.dp))
             .background(Surface, RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .pressable(onClick = onClick)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -319,7 +320,7 @@ private fun InviteRow(onClick: () -> Unit) {
             .fillMaxWidth()
             .border(1.dp, Border, RoundedCornerShape(16.dp))
             .background(Surface, RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .pressable(onClick = onClick)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

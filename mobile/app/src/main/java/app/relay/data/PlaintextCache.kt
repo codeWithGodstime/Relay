@@ -20,10 +20,21 @@ class PlaintextCache(context: Context) {
         prefs.edit().putString(key(messageId), text).apply()
     }
 
+    /** Emoji of a reaction, keyed by the server's reaction id. Same reason as messages: decrypt once. */
+    @Synchronized
+    fun getReaction(reactionId: Long): String? = prefs.getString(reactionKey(reactionId), null)
+
+    @Synchronized
+    fun putReaction(reactionId: Long, emoji: String) {
+        prefs.edit().putString(reactionKey(reactionId), emoji).apply()
+    }
+
     @Synchronized
     fun clear() {
         prefs.edit().clear().apply()
     }
 
     private fun key(messageId: Long) = "m/$messageId"
+
+    private fun reactionKey(reactionId: Long) = "r/$reactionId"
 }

@@ -9,10 +9,19 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
 from .keys import BUNDLE_DEVICE_ID, LOW_WATER_MARK, MAX_ONE_TIME_PREKEYS
-from .models import Contact, Conversation, Device, Message, OneTimePreKey, SignalIdentity, TypingState
+from .models import (
+    Contact,
+    Conversation,
+    Device,
+    Message,
+    OneTimePreKey,
+    Reaction,
+    SignalIdentity,
+    TypingState,
+)
 from .otp import ResendTooSoon, check_code, issue_code, make_token
 from .phone import normalize_ng_phone
-from .realtime import notify_conversation, notify_message, notify_typing
+from .realtime import notify_conversation, notify_message, notify_reaction, notify_typing
 from .serializers import (
     ContactCreateSerializer,
     ContactSerializer,
@@ -23,6 +32,8 @@ from .serializers import (
     OneTimePreKeyUploadSerializer,
     OtpRequestSerializer,
     OtpVerifySerializer,
+    ReactionSerializer,
+    ReactionWriteSerializer,
     RegisterSerializer,
     SignalIdentitySerializer,
     SignedPreKeyRotationSerializer,
@@ -217,7 +228,11 @@ class MessageListCreateView(generics.ListCreateAPIView):
         )
 
     def get_queryset(self):
-        return Message.objects.filter(conversation=self._conversation()).select_related("sender")
+        return (
+            Message.objects.filter(conversation=self._conversation())
+            .select_related("sender")
+            .prefetch_related("reactions")
+        )
 
     def get_serializer_context(self):
         context = super().get_serializer_context()
@@ -228,6 +243,48 @@ class MessageListCreateView(generics.ListCreateAPIView):
     def perform_create(self, serializer):
         message = serializer.save(conversation=self._conversation(), sender=self.request.user)
         notify_message(message)
+
+
+class ReactionView(generics.GenericAPIView):
+    """
+    The caller's reaction to one message. PUT sets it (replacing any earlier one), DELETE removes it.
+    The body is `{"ciphertext": "..."}`, the emoji encrypted for the other person. Only participants
+    can react, and only in one-to-one chats: group chats are not end-to-end encrypted yet.
+    """
+
+    permission_classes = [IsAuthenticated]
+    serializer_class = ReactionWriteSerializer
+
+    def _message(self):
+        conversation = get_object_or_404(
+            Conversation, pk=self.kwargs["conversation_id"], participants=self.request.user
+        )
+        message = get_object_or_404(Message, pk=self.kwargs["message_id"], conversation=conversation)
+        return conversation, message
+
+    def put(self, request, *args, **kwargs):
+        conversation, message = self._message()
+        if conversation.is_group:
+            return Response(
+                {"detail": "Reactions are only available in one-to-one chats for now."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        reaction, _ = Reaction.objects.update_or_create(
+            message=message,
+            user=request.user,
+            defaults={"ciphertext": serializer.validated_data["ciphertext"]},
+        )
+        notify_reaction(conversation, message, request.user)
+        return Response(ReactionSerializer(reaction).data, status=status.HTTP_200_OK)
+
+    def delete(self, request, *args, **kwargs):
+        conversation, message = self._message()
+        deleted, _ = Reaction.objects.filter(message=message, user=request.user).delete()
+        if deleted:
+            notify_reaction(conversation, message, request.user)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class SignalIdentityView(generics.GenericAPIView):

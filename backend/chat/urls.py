@@ -26,4 +26,9 @@ urlpatterns = [
         views.MessageListCreateView.as_view(),
         name="messages",
     ),
+    path(
+        "conversations/<int:conversation_id>/messages/<int:message_id>/reaction/",
+        views.ReactionView.as_view(),
+        name="reaction",
+    ),
 ]

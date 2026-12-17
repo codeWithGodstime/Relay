@@ -17,11 +17,19 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        // Backend base URL. Defaults to the Render deployment of backend/ (HTTPS).
-        // Override per build, e.g. -PrelayApiBaseUrl=https://<id>.ngrok-free.app/api/ to test against a local backend.
+        // Backend URLs. Each is read, in order, from a Gradle property (-P), then an environment variable,
+        // then the default. Nothing is hard-coded in the Kotlin code.
+        //   API:       RELAY_API_BASE_URL / -PrelayApiBaseUrl   e.g. https://<id>.ngrok-free.app/api/
+        //   WebSocket: RELAY_WS_URL       / -PrelayWsUrl        e.g. wss://<id>.ngrok-free.app/ws/chat/
+        // When the WebSocket is not set, it is derived from the API URL (https -> wss, /api/ -> /ws/chat/).
         val apiBaseUrl = (project.findProperty("relayApiBaseUrl") as String?)
+            ?: System.getenv("RELAY_API_BASE_URL")
             ?: "https://relay-api-t9z3.onrender.com/api/"
+        val wsUrl = (project.findProperty("relayWsUrl") as String?)
+            ?: System.getenv("RELAY_WS_URL")
+            ?: (apiBaseUrl.removeSuffix("api/").replaceFirst("http", "ws") + "ws/chat/")
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+        buildConfigField("String", "WS_URL", "\"$wsUrl\"")
     }
 
     buildFeatures {

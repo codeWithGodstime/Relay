@@ -8,6 +8,7 @@ import app.relay.data.api.RealtimeClient
 import app.relay.data.api.ApiConversation
 import app.relay.data.api.ApiException
 import app.relay.data.api.ApiMessage
+import app.relay.data.api.ApiReaction
 import app.relay.data.api.ApiUser
 import app.relay.data.api.RelayApi
 import java.time.LocalDate
@@ -35,7 +36,7 @@ class RelayRepository(context: Context) {
     private val plaintext = PlaintextCache(context.applicationContext)
 
     /** The WebSocket for real-time events. Connect while signed in; see [RealtimeClient]. */
-    val realtime = RealtimeClient(BuildConfig.API_BASE_URL) { session.credentials() }
+    val realtime = RealtimeClient(BuildConfig.WS_URL) { session.credentials() }
 
     val isSignedIn: Boolean get() = session.isSignedIn
     val myUserId: Long get() = session.userId
@@ -204,9 +205,9 @@ class RelayRepository(context: Context) {
         )
     }
 
-    /** Messages in one conversation, decrypted where this phone holds the key. */
-    fun loadMessages(conversationId: Long): List<MessagePreview> =
-        api.messages(conversationId).map { it.toPreview() }
+    /** Messages in one conversation, decrypted where this phone holds the key. [peerPhone] is the other person. */
+    fun loadMessages(conversationId: Long, peerPhone: String): List<MessagePreview> =
+        api.messages(conversationId).map { it.toPreview(peerPhone) }
 
     /**
      * Encrypts [text] for [peerPhone], posts it, and remembers the text locally, since this phone cannot
@@ -217,16 +218,55 @@ class RelayRepository(context: Context) {
         val ciphertext = e2ee.encrypt(peerPhone, text)
         val saved = api.sendMessage(conversationId, ciphertext)
         plaintext.put(saved.id, text)
-        return saved.toPreview()
+        return saved.toPreview(peerPhone)
     }
 
-    private fun ApiMessage.toPreview(): MessagePreview = MessagePreview(
-        id = id,
-        text = readText(this),
-        outgoing = sender.id == myUserId,
-        time = formatTime(createdAt),
-        read = false,
-    )
+    /**
+     * Sets this phone's reaction on a message to [emoji], replacing an earlier one. The emoji is encrypted
+     * for [peerPhone], so the server only ever sees ciphertext. One-to-one chats only.
+     */
+    fun react(conversationId: Long, peerPhone: String, messageId: Long, emoji: String) {
+        if (peerPhone.isEmpty()) throw E2eeException("Reactions are only available in one-to-one chats.")
+        val ciphertext = e2ee.encrypt(peerPhone, emoji)
+        val saved = api.putReaction(conversationId, messageId, ciphertext)
+        plaintext.putReaction(saved.id, emoji)
+    }
+
+    /** Removes this phone's reaction from a message. */
+    fun unreact(conversationId: Long, messageId: Long) = api.deleteReaction(conversationId, messageId)
+
+    private fun ApiMessage.toPreview(peerPhone: String): MessagePreview {
+        // Each emoji once, with how many people picked it. The reaction ids are kept so each one decrypts once.
+        val emojiByReaction = reactions.mapNotNull { r -> readReaction(r, peerPhone)?.let { r.userId to it } }
+        val mine = emojiByReaction.firstOrNull { it.first == myUserId }?.second
+        val chips = emojiByReaction.groupingBy { it.second }.eachCount().map { (emoji, count) ->
+            ReactionChip(emoji = emoji, count = count, mine = emoji == mine)
+        }
+        return MessagePreview(
+            id = id,
+            text = readText(this),
+            outgoing = sender.id == myUserId,
+            time = formatTime(createdAt),
+            read = false,
+            sentAt = epochMillis(createdAt),
+            reactions = chips,
+            myReaction = mine,
+        )
+    }
+
+    /** The emoji of one reaction, from the cache first. Null when it cannot be read. */
+    private fun readReaction(reaction: ApiReaction, peerPhone: String): String? {
+        plaintext.getReaction(reaction.id)?.let { return it }
+        // Only the other person's reactions are decrypted here. Our own are always in the cache.
+        if (reaction.userId == myUserId || peerPhone.isEmpty()) return null
+        val emoji = try {
+            e2ee.decrypt(peerPhone, reaction.ciphertext)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        plaintext.putReaction(reaction.id, emoji)
+        return emoji
+    }
 
     /**
      * The text of one message. Uses the local cache first. A message decrypts once, so a new text is
@@ -277,6 +317,13 @@ class RelayRepository(context: Context) {
         const val SENT_ELSEWHERE = "[Sent from another phone]"
         val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
         val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
+
+        /** Epoch milliseconds of an ISO timestamp from the server, or 0 when it cannot be read. */
+        fun epochMillis(iso: String): Long = try {
+            OffsetDateTime.parse(iso).toInstant().toEpochMilli()
+        } catch (e: Exception) {
+            0L
+        }
 
         /** Local time of day for today, otherwise the date. */
         fun formatTime(iso: String): String = try {

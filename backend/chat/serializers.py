@@ -9,7 +9,7 @@ from .keys import (
     SIGNATURE_LEN,
     decode_b64,
 )
-from .models import Contact, Conversation, Device, Message
+from .models import Contact, Conversation, Device, Message, Reaction
 from .otp import phone_from_token
 from .phone import normalize_ng_phone
 
@@ -166,16 +166,32 @@ class StartConversationSerializer(serializers.Serializer):
         return attrs
 
 
+class ReactionSerializer(serializers.ModelSerializer):
+    user_id = serializers.IntegerField(read_only=True)
+
+    class Meta:
+        model = Reaction
+        fields = ["id", "user_id", "ciphertext", "created_at"]
+        read_only_fields = fields
+
+
+class ReactionWriteSerializer(serializers.Serializer):
+    """The encrypted emoji for the caller's reaction on one message."""
+
+    ciphertext = serializers.CharField(max_length=4096)
+
+
 class MessageSerializer(serializers.ModelSerializer):
     sender = UserSerializer(read_only=True)
     reply_to = serializers.PrimaryKeyRelatedField(
         queryset=Message.objects.all(), required=False, allow_null=True
     )
+    reactions = ReactionSerializer(many=True, read_only=True)
 
     class Meta:
         model = Message
-        fields = ["id", "conversation", "sender", "ciphertext", "reply_to", "created_at"]
-        read_only_fields = ["id", "conversation", "sender", "created_at"]
+        fields = ["id", "conversation", "sender", "ciphertext", "reply_to", "reactions", "created_at"]
+        read_only_fields = ["id", "conversation", "sender", "reactions", "created_at"]
 
     def validate_reply_to(self, value):
         conversation = self.context["conversation"]

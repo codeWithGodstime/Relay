@@ -25,6 +25,14 @@ data class ApiConversation(
 /** One row from `contacts/sync/`. [name] is the server's name for the number, or null when it is not on Relay. */
 data class ApiContactMatch(val phone: String, val onRelay: Boolean, val name: String?)
 
+/** One person's reaction on a message. [ciphertext] is the emoji, encrypted for the other person in the chat. */
+data class ApiReaction(
+    val id: Long,
+    val userId: Long,
+    val ciphertext: String,
+    val createdAt: String,
+)
+
 data class ApiMessage(
     val id: Long,
     val conversationId: Long,
@@ -32,6 +40,7 @@ data class ApiMessage(
     val ciphertext: String,
     val replyTo: Long?,
     val createdAt: String,
+    val reactions: List<ApiReaction> = emptyList(),
 )
 
 /** Server view of this account's pre-key stock. `low` means the phone should upload more one-time keys. */
@@ -151,6 +160,17 @@ class RelayApi(
     fun sendMessage(conversationId: Long, ciphertext: String): ApiMessage {
         val body = JSONObject().put("ciphertext", ciphertext)
         return parseMessage(JSONObject(request("POST", "conversations/$conversationId/messages/", body)))
+    }
+
+    /** Sets this account's reaction on a message, replacing any earlier one. [ciphertext] is the encrypted emoji. */
+    fun putReaction(conversationId: Long, messageId: Long, ciphertext: String): ApiReaction {
+        val body = JSONObject().put("ciphertext", ciphertext)
+        return parseReaction(JSONObject(request("PUT", "conversations/$conversationId/messages/$messageId/reaction/", body)))
+    }
+
+    /** Removes this account's reaction from a message. Removing one that is not there is not an error. */
+    fun deleteReaction(conversationId: Long, messageId: Long) {
+        request("DELETE", "conversations/$conversationId/messages/$messageId/reaction/")
     }
 
     /** Whether the server has our identity and how many one-time pre-keys it holds. */
@@ -309,12 +329,25 @@ class RelayApi(
         )
     }
 
-    private fun parseMessage(json: JSONObject) = ApiMessage(
+    private fun parseReaction(json: JSONObject) = ApiReaction(
         id = json.getLong("id"),
-        conversationId = json.getLong("conversation"),
-        sender = parseUser(json.getJSONObject("sender")),
+        userId = json.getLong("user_id"),
         ciphertext = json.getString("ciphertext"),
-        replyTo = if (json.isNull("reply_to")) null else json.getLong("reply_to"),
         createdAt = json.getString("created_at"),
     )
+
+    private fun parseMessage(json: JSONObject): ApiMessage {
+        val reactions = json.optJSONArray("reactions")
+        return ApiMessage(
+            id = json.getLong("id"),
+            conversationId = json.getLong("conversation"),
+            sender = parseUser(json.getJSONObject("sender")),
+            ciphertext = json.getString("ciphertext"),
+            replyTo = if (json.isNull("reply_to")) null else json.getLong("reply_to"),
+            createdAt = json.getString("created_at"),
+            reactions = if (reactions == null) emptyList() else List(reactions.length()) {
+                parseReaction(reactions.getJSONObject(it))
+            },
+        )
+    }
 }

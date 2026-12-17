@@ -27,6 +27,9 @@ sealed class RealtimeEvent {
 
     /** A conversation that includes this account was created. */
     data class Conversation(val conversationId: Long) : RealtimeEvent()
+
+    /** Someone reacted to, or removed a reaction from, [messageId] in [conversationId]. */
+    data class Reaction(val conversationId: Long, val messageId: Long, val userId: Long) : RealtimeEvent()
 }
 
 /**
@@ -38,11 +41,10 @@ sealed class RealtimeEvent {
  * back to the slower REST polling, so nothing is lost.
  */
 class RealtimeClient(
-    apiBaseUrl: String,
+    /** Full WebSocket URL, e.g. `wss://host/ws/chat/`. Comes from BuildConfig.WS_URL, set at build time. */
+    private val url: String,
     private val credentials: () -> Pair<String, String>?,
 ) {
-    /** `https://host/api/` becomes `wss://host/ws/chat/`. */
-    private val url = apiBaseUrl.removeSuffix("api/").replaceFirst("http", "ws") + "ws/chat/"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -151,6 +153,11 @@ class RealtimeClient(
                 json.getBoolean("active"),
             )
             "conversation" -> RealtimeEvent.Conversation(json.getLong("conversation_id"))
+            "reaction" -> RealtimeEvent.Reaction(
+                json.getLong("conversation_id"),
+                json.getLong("message_id"),
+                json.getLong("user_id"),
+            )
             else -> null // ready, pong, error: nothing for the screens to do
         }
     } catch (e: Exception) {

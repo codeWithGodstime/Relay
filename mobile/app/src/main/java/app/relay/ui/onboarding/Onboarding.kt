@@ -1,7 +1,12 @@
 package app.relay.ui.onboarding
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import app.relay.ui.common.Motion
+import app.relay.ui.common.popIn
+import app.relay.ui.common.riseIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -212,11 +217,17 @@ fun VerifyCodeScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     repeat(6) { i ->
                         val filled = i < code.length
-                        val borderColor = when {
+                        val targetBorder = when {
                             wrong -> Error
                             filled -> Primary
                             else -> Border
                         }
+                        // Borders colour in as digits arrive, and all turn red together on a wrong code.
+                        val borderColor by animateColorAsState(
+                            targetValue = targetBorder,
+                            animationSpec = tween(Motion.FAST_MS),
+                            label = "otp-border",
+                        )
                         Box(
                             modifier = Modifier
                                 .size(width = 48.dp, height = 56.dp)
@@ -391,7 +402,7 @@ fun PasswordLoginScreen(
 private fun LogoMark() {
     // Placeholder for the Relay logo. The Stitch logo PNG is not extracted yet.
     Box(
-        modifier = Modifier.size(72.dp).background(Primary, RoundedCornerShape(16.dp)),
+        modifier = Modifier.popIn().size(72.dp).background(Primary, RoundedCornerShape(16.dp)),
         contentAlignment = Alignment.Center,
     ) {
         Text("R", color = Background, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
@@ -412,6 +423,7 @@ private fun ScreenFrame(onBack: () -> Unit, content: @Composable ColumnScope.() 
             Spacer(Modifier.weight(1f))
             Spacer(Modifier.width(48.dp))
         }
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = Margin), content = content)
+        // The body rises into place on each step, so moving between screens feels continuous.
+        Column(modifier = Modifier.fillMaxSize().padding(horizontal = Margin).riseIn(), content = content)
     }
 }

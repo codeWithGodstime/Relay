@@ -4,6 +4,19 @@ import android.Manifest
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import app.relay.ui.common.Motion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -90,7 +103,23 @@ fun RelayApp() {
     // True only after a new account is created, so the main shell asks for contacts access once.
     var freshAccount by remember { mutableStateOf(false) }
 
-    when (step) {
+    // Steps slide forward and back, so onboarding feels like one flow rather than a set of pages.
+    AnimatedContent(
+        targetState = step,
+        transitionSpec = {
+            val forward = targetState.ordinal > initialState.ordinal
+            val direction = if (forward) 1 else -1
+            (
+                slideInHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it / 6 * direction } +
+                    fadeIn(tween(Motion.BASE_MS))
+                ) togetherWith (
+                slideOutHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { -it / 6 * direction } +
+                    fadeOut(tween(Motion.FAST_MS))
+                )
+        },
+        label = "onboarding",
+    ) { current ->
+    when (current) {
         Step.Splash -> SplashScreen(onDone = {
             step = if (repo.isSignedIn) Step.Main else Step.Welcome
         })
@@ -204,6 +233,7 @@ fun RelayApp() {
             },
         )
     }
+    }
 }
 
 /** Bottom tabs plus the conversation view. Everything is loaded from the backend. */
@@ -214,6 +244,8 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
 
     var tab by remember { mutableStateOf(MainTab.Chats) }
     var openChat by remember { mutableStateOf<ChatPreview?>(null) }
+    // The last chat that was opened. It stays set while the conversation slides away, so it does not vanish mid-exit.
+    var displayedChat by remember { mutableStateOf<ChatPreview?>(null) }
     var contactQuery by remember { mutableStateOf("") }
 
     var conversations by remember { mutableStateOf<List<ApiConversation>>(emptyList()) }
@@ -306,97 +338,118 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
         tab = next
     }
 
-    val chat = openChat
-    if (chat != null) {
-        ConversationHost(
-            repo = repo,
-            chat = chat,
-            onBack = {
-                openChat = null
-                reloadKey++
-            },
-        )
-        return
-    }
-
-    if (addingContact) {
-        AddContactScreen(
-            saving = addSaving,
-            error = addError,
-            onBack = {
-                addingContact = false
-                addError = null
-            },
-            onSubmit = { e164 ->
-                addSaving = true
-                addError = null
-                scope.launch {
-                    background { repo.addContact(e164) }
-                        .onSuccess { saved ->
-                            addSaving = false
-                            addingContact = false
-                            // Show the new contact straight away, without waiting for a reload.
-                            contacts = contacts.filterNot { it.phone == saved.phone } + saved
-                            contactsState = ContactsState.Populated
-                        }
-                        .onFailure {
-                            addSaving = false
-                            addError = it.userMessage()
-                        }
-                }
-            },
-        )
-        return
-    }
-
     val bottomBar: @Composable () -> Unit = { RelayBottomBar(selected = tab, onSelect = { selectTab(it) }) }
+
+    fun openConversation(chat: ChatPreview) {
+        displayedChat = chat
+        openChat = chat
+    }
 
     fun openByNumber(e164: String) {
         scope.launch {
             background { repo.openDirect(e164, conversations) }
-                .onSuccess { openChat = it }
+                .onSuccess { openConversation(it) }
                 .onFailure { Toast.makeText(context, it.userMessage(), Toast.LENGTH_SHORT).show() }
         }
     }
 
-    when (tab) {
-        MainTab.Chats -> ChatsScreen(
-            state = chatsState,
-            chats = chats,
-            onOpenChat = { openChat = it },
-            onNewChat = { selectTab(MainTab.Contacts) },
-            onSearch = { /* Search is not built yet. */ },
-            onFindContacts = { selectTab(MainTab.Contacts) },
-            bottomBar = bottomBar,
-        )
-        MainTab.Contacts -> ContactsScreen(
-            state = contactsState,
-            onRelay = mergeOnRelay(syncedOnRelay, contacts),
-            invite = syncedInvite,
-            query = contactQuery,
-            errorMessage = contactsError,
-            onQueryChange = { contactQuery = it },
-            onOpenContact = { contact: ContactPreview ->
-                openByNumber(normalizeNgPhone(contact.phone) ?: contact.phone)
-            },
-            onMessageNumber = { e164 -> openByNumber(e164) },
-            onAddContact = {
-                addError = null
-                addingContact = true
-            },
-            onRetry = { contactsKey++ },
-            onInviteBySms = { /* SMS invites are not built yet. */ },
-            onAllowAccess = { permissionLauncher.launch(Manifest.permission.READ_CONTACTS) },
-            bottomBar = bottomBar,
-        )
-        MainTab.Settings -> SettingsScreen(
-            name = repo.myName,
-            initials = initialsOf(repo.myName),
-            phone = formatNgPhone(repo.myPhone),
-            onOpenRow = { /* Settings sub-screens are not built yet. */ },
-            onLogout = onLogout,
-            bottomBar = bottomBar,
-        )
+    // The overlays (a conversation, and adding a contact) slide in over the tabs. The tabs cross-fade.
+    Box(modifier = Modifier.fillMaxSize()) {
+        AnimatedContent(
+            targetState = tab,
+            transitionSpec = { fadeIn(tween(Motion.FAST_MS)) togetherWith fadeOut(tween(Motion.FAST_MS)) },
+            label = "tabs",
+        ) { current ->
+            when (current) {
+                MainTab.Chats -> ChatsScreen(
+                    state = chatsState,
+                    chats = chats,
+                    onOpenChat = { openConversation(it) },
+                    onNewChat = { selectTab(MainTab.Contacts) },
+                    onSearch = { /* Search is not built yet. */ },
+                    onFindContacts = { selectTab(MainTab.Contacts) },
+                    bottomBar = bottomBar,
+                )
+                MainTab.Contacts -> ContactsScreen(
+                    state = contactsState,
+                    onRelay = mergeOnRelay(syncedOnRelay, contacts),
+                    invite = syncedInvite,
+                    query = contactQuery,
+                    errorMessage = contactsError,
+                    onQueryChange = { contactQuery = it },
+                    onOpenContact = { contact: ContactPreview ->
+                        openByNumber(normalizeNgPhone(contact.phone) ?: contact.phone)
+                    },
+                    onMessageNumber = { e164 -> openByNumber(e164) },
+                    onAddContact = {
+                        addError = null
+                        addingContact = true
+                    },
+                    onRetry = { contactsKey++ },
+                    onInviteBySms = { /* SMS invites are not built yet. */ },
+                    onAllowAccess = { permissionLauncher.launch(Manifest.permission.READ_CONTACTS) },
+                    bottomBar = bottomBar,
+                )
+                MainTab.Settings -> SettingsScreen(
+                    name = repo.myName,
+                    initials = initialsOf(repo.myName),
+                    phone = formatNgPhone(repo.myPhone),
+                    onOpenRow = { /* Settings sub-screens are not built yet. */ },
+                    onLogout = onLogout,
+                    bottomBar = bottomBar,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = openChat != null,
+            enter = slideInHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(Motion.FAST_MS)),
+            exit = slideOutHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(Motion.BASE_MS)),
+        ) {
+            displayedChat?.let { chat ->
+                ConversationHost(
+                    repo = repo,
+                    chat = chat,
+                    onBack = {
+                        openChat = null
+                        reloadKey++
+                    },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = addingContact,
+            enter = slideInHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(Motion.FAST_MS)),
+            exit = slideOutHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(Motion.BASE_MS)),
+        ) {
+            AddContactScreen(
+                saving = addSaving,
+                error = addError,
+                onBack = {
+                    addingContact = false
+                    addError = null
+                },
+                onSubmit = { e164 ->
+                    addSaving = true
+                    addError = null
+                    scope.launch {
+                        background { repo.addContact(e164) }
+                            .onSuccess { saved ->
+                                addSaving = false
+                                addingContact = false
+                                // Show the new contact straight away, without waiting for a reload.
+                                contacts = contacts.filterNot { it.phone == saved.phone } + saved
+                                contactsState = ContactsState.Populated
+                            }
+                            .onFailure {
+                                addSaving = false
+                                addError = it.userMessage()
+                            }
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -407,6 +460,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
 @Composable
 private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var state by remember { mutableStateOf(ConversationState.Loading) }
     var items by remember { mutableStateOf<List<MessagePreview>>(emptyList()) }
     // Local ids are negative so they never clash with server ids.
@@ -427,7 +481,7 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
     }
 
     suspend fun refresh() {
-        background { repo.loadMessages(chat.conversationId) }
+        background { repo.loadMessages(chat.conversationId, chat.phone) }
             .onSuccess { server ->
                 // Keep unsent or failed local messages at the end.
                 val local = items.filter { it.id < 0 }
@@ -438,6 +492,22 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
                 state = ConversationState.Offline
             }
         reloadSecurity()
+    }
+
+    // Sets this phone's reaction on a message. Tapping the emoji already set removes it. The change shows at
+    // once; the server's answer (or a refresh after a failure) confirms it.
+    fun react(message: MessagePreview, emoji: String) {
+        if (chat.phone.isEmpty() || message.id <= 0) return
+        val removing = message.myReaction == emoji
+        items = items.map { if (it.id == message.id) it.withMyReaction(if (removing) null else emoji) else it }
+        scope.launch {
+            val result = background {
+                if (removing) repo.unreact(chat.conversationId, message.id)
+                else repo.react(chat.conversationId, chat.phone, message.id, emoji)
+            }
+            result.onFailure { Toast.makeText(context, it.userMessage(), Toast.LENGTH_SHORT).show() }
+            refresh()
+        }
     }
 
     fun attempt(localId: Long, text: String) {
@@ -465,6 +535,7 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         repo.realtime.events.collect { event ->
             when (event) {
                 is RealtimeEvent.Message -> if (event.conversationId == chat.conversationId) refresh()
+                is RealtimeEvent.Reaction -> if (event.conversationId == chat.conversationId) refresh()
                 is RealtimeEvent.Typing -> if (event.conversationId == chat.conversationId) {
                     if (event.active) typingUntil[event.name] = System.currentTimeMillis() + TYPING_TTL_MS
                     else typingUntil.remove(event.name)
@@ -516,6 +587,9 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         messages = items,
         typing = typingNames.isNotEmpty(),
         keyChanged = security?.keyChanged == true,
+        // Reactions need a one-to-one chat: the emoji is encrypted for the other person.
+        reactable = chat.phone.isNotEmpty(),
+        onReact = { message, emoji -> react(message, emoji) },
         onBack = onBack,
         onOpenSecurity = { if (chat.phone.isNotEmpty()) showSecurity = true },
         onTyping = {
@@ -530,7 +604,13 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         },
         onSend = { text ->
             val localId = nextLocalId--
-            items = items + MessagePreview(id = localId, text = text, outgoing = true, time = "Sending")
+            items = items + MessagePreview(
+                id = localId,
+                text = text,
+                outgoing = true,
+                time = "Sending",
+                sentAt = System.currentTimeMillis(),
+            )
             if (state == ConversationState.Empty) state = ConversationState.Populated
             lastTypingSentAt = 0L
             if (!repo.realtime.sendTyping(chat.conversationId, false)) {

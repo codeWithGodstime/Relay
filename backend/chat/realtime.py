@@ -7,6 +7,7 @@ Events (what the phone receives over the socket):
   chat.message      a new message was stored in a conversation
   chat.typing       someone started or stopped typing
   chat.conversation a conversation was created that includes this account
+  chat.reaction     someone reacted to, or removed a reaction from, a message
 """
 
 from asgiref.sync import async_to_sync
@@ -60,6 +61,18 @@ def notify_conversation(conversation: Conversation) -> None:
     _publish(
         _participant_ids(conversation),
         {"type": "chat.conversation", "conversation_id": conversation.id},
+    )
+
+
+def notify_reaction(conversation: Conversation, message, user) -> None:
+    _publish(
+        _participant_ids(conversation),
+        {
+            "type": "chat.reaction",
+            "conversation_id": conversation.id,
+            "message_id": message.id,
+            "user_id": user.pk,
+        },
     )
 
 

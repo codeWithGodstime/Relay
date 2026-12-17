@@ -72,6 +72,24 @@ class Message(models.Model):
         indexes = [models.Index(fields=["conversation", "created_at"])]
 
 
+class Reaction(models.Model):
+    """
+    One reaction per person per message, in a 1:1 chat. `ciphertext` is the emoji, encrypted with the
+    same libsignal session as the message, so the server never learns which emoji was used. Changing a
+    reaction replaces the row; removing it deletes the row.
+    """
+
+    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="reactions")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reactions")
+    ciphertext = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["message", "user"], name="unique_reaction_per_user")]
+
+
 class PhoneVerification(models.Model):
     """
     A one-time code sent to a number during signup. Only a hash of the code is stored.

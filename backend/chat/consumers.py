@@ -80,3 +80,13 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
 
     async def chat_conversation(self, event):
         await self.send_json({"type": "conversation", "conversation_id": event["conversation_id"]})
+
+    async def chat_reaction(self, event):
+        await self.send_json(
+            {
+                "type": "reaction",
+                "conversation_id": event["conversation_id"],
+                "message_id": event["message_id"],
+                "user_id": event["user_id"],
+            }
+        )
