@@ -40,11 +40,23 @@ class RelayApi(
     private val credentials: () -> Pair<String, String>?,
 ) {
 
-    fun register(phone: String, name: String, password: String): ApiUser {
+    /** Asks the server to text a six-digit code to a new number. Fails if the number already has an account. */
+    fun requestCode(phone: String) {
+        request("POST", "otp/request/", JSONObject().put("phone", phone), auth = false)
+    }
+
+    /** Checks the code. Returns the token that [register] needs. A wrong code is an [ApiException] with code 400. */
+    fun verifyCode(phone: String, code: String): String {
+        val body = JSONObject().put("phone", phone).put("code", code)
+        return JSONObject(request("POST", "otp/verify/", body, auth = false)).getString("verification_token")
+    }
+
+    fun register(phone: String, name: String, password: String, verificationToken: String): ApiUser {
         val body = JSONObject()
             .put("phone", phone)
             .put("name", name)
             .put("password", password)
+            .put("verification_token", verificationToken)
         return parseUser(request("POST", "register/", body, auth = false))
     }
 

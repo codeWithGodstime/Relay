@@ -38,9 +38,15 @@ class RelayRepository(context: Context) {
         }
     }
 
-    /** Creates the account, then signs in with it. */
-    fun register(phone: String, name: String, password: String) {
-        api.register(phone, name, password)
+    /** Sends a sign-up code to [phone]. Throws [app.relay.data.api.ApiException] on failure. */
+    fun requestCode(phone: String) = api.requestCode(phone)
+
+    /** Checks the sign-up code and returns the token that [register] needs. */
+    fun verifyCode(phone: String, code: String): String = api.verifyCode(phone, code)
+
+    /** Creates the account with a verified [verificationToken], then signs in with it. */
+    fun register(phone: String, name: String, password: String, verificationToken: String) {
+        api.register(phone, name, password, verificationToken)
         signIn(phone, password)
     }
 
