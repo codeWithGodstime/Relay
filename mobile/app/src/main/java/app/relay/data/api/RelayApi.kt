@@ -75,6 +75,21 @@ class RelayApi(
         return parseConversation(JSONObject(request("POST", "conversations/", body)))
     }
 
+    /** The signed-in user's contacts, `{id, phone, name}` each. */
+    fun listContacts(): List<ApiUser> {
+        val array = JSONArray(request("GET", "contacts/"))
+        return List(array.length()) { parseUser(array.getJSONObject(it)) }
+    }
+
+    /**
+     * Adds a contact by +234 number. 404 when no account has that number, 409 when it is already a
+     * contact, 400 for an invalid number.
+     */
+    fun addContact(phone: String): ApiUser {
+        val body = JSONObject().put("phone", phone)
+        return parseUser(request("POST", "contacts/", body))
+    }
+
     fun messages(conversationId: Long): List<ApiMessage> {
         val array = JSONArray(request("GET", "conversations/$conversationId/messages/"))
         return List(array.length()) { parseMessage(array.getJSONObject(it)) }
