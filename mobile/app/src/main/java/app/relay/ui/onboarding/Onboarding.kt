@@ -13,7 +13,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -60,7 +63,7 @@ fun SplashScreen(onDone: () -> Unit) {
         onDone()
     }
     Column(
-        modifier = Modifier.fillMaxSize().background(Background),
+        modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).background(Background),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -73,7 +76,11 @@ fun SplashScreen(onDone: () -> Unit) {
 @Composable
 fun WelcomeScreen(onCreateAccount: () -> Unit, onLogin: () -> Unit) {
     Column(
-        modifier = Modifier.fillMaxSize().background(Background).padding(horizontal = Margin, vertical = 32.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .background(Background)
+            .padding(horizontal = Margin, vertical = 32.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -99,7 +106,7 @@ fun WelcomeScreen(onCreateAccount: () -> Unit, onLogin: () -> Unit) {
 
 /** Phone number entry. Nigeria only: fixed +234 prefix, no country picker. */
 @Composable
-fun PhoneScreen(onBack: () -> Unit, onContinue: (String) -> Unit) {
+fun PhoneScreen(onBack: () -> Unit, onContinue: (String) -> Unit, sending: Boolean = false) {
     var input by remember { mutableStateOf("") }
     val normalized = normalizeNgPhone(input)
     val showError = input.isNotBlank() && normalized == null
@@ -152,7 +159,8 @@ fun PhoneScreen(onBack: () -> Unit, onContinue: (String) -> Unit) {
         Spacer(Modifier.height(24.dp))
         RelayPrimaryButton(
             text = "Continue",
-            enabled = normalized != null,
+            enabled = normalized != null && !sending,
+            loading = sending,
             onClick = { normalized?.let(onContinue) },
         )
     }
@@ -160,7 +168,8 @@ fun PhoneScreen(onBack: () -> Unit, onContinue: (String) -> Unit) {
 
 /**
  * Six OTP boxes, 48 x 56, 8dp gap. [wrong] turns all boxes red.
- * Verification is not wired yet; the caller decides what a complete code does.
+ * A complete code goes to [onVerified]; the caller checks it with the server and sets [wrong]
+ * if it was rejected. [onResend] asks for a new code. The caller sends the first one.
  */
 @Composable
 fun VerifyCodeScreen(
@@ -169,6 +178,7 @@ fun VerifyCodeScreen(
     onVerified: (String) -> Unit,
     wrong: Boolean = false,
     verifying: Boolean = false,
+    onResend: () -> Unit = {},
 ) {
     var code by remember { mutableStateOf("") }
     var secondsLeft by remember { mutableIntStateOf(30) }
@@ -241,7 +251,14 @@ fun VerifyCodeScreen(
                     fontSize = 14.sp,
                 )
             } else {
-                RelayTextLink(text = "Resend code", onClick = { secondsLeft = 30 })
+                RelayTextLink(
+                    text = "Resend code",
+                    onClick = {
+                        code = ""
+                        secondsLeft = 30
+                        onResend()
+                    },
+                )
             }
         }
     }
@@ -415,7 +432,8 @@ private fun LogoMark() {
 
 @Composable
 private fun ScreenFrame(onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Column(modifier = Modifier.fillMaxSize().background(Background)) {
+    // safeDrawing keeps the frame clear of the status bar, navigation bar, and the keyboard.
+    Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).background(Background)) {
         Row(
             modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = Margin),
             verticalAlignment = Alignment.CenterVertically,
