@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
@@ -228,7 +229,14 @@ class ConversationListView(generics.ListCreateAPIView):
     """GET lists my conversations. POST starts one with the given phone numbers."""
 
     def get_queryset(self):
-        return Conversation.objects.filter(participants=self.request.user).prefetch_related("participants")
+        # A new conversation is visible only to its creator until its first message is sent. Starting a chat
+        # from the contact screen must not show up on the other person's phone.
+        return (
+            Conversation.objects.filter(participants=self.request.user)
+            .filter(Q(messages__isnull=False) | Q(created_by=self.request.user))
+            .distinct()
+            .prefetch_related("participants")
+        )
 
     def get_serializer_class(self):
         return StartConversationSerializer if self.request.method == "POST" else ConversationSerializer
@@ -239,13 +247,25 @@ class ConversationListView(generics.ListCreateAPIView):
         others = [u for u in serializer.validated_data["users"] if u.pk != request.user.pk]
         users = others + [request.user]
         is_group = len(users) > 2
+        if not is_group and len(others) == 1:
+            # One chat per pair: reuse the existing one, even if it is still empty.
+            pair = {request.user.pk, others[0].pk}
+            candidates = (
+                Conversation.objects.filter(is_group=False, participants=request.user)
+                .filter(participants=others[0])
+                .prefetch_related("participants")
+            )
+            existing = next((c for c in candidates if {p.pk for p in c.participants.all()} == pair), None)
+            if existing is not None:
+                return Response(ConversationSerializer(existing).data, status=status.HTTP_200_OK)
         conversation = Conversation.objects.create(
             is_group=is_group,
             title=serializer.validated_data.get("title", ""),
             created_by=request.user,
         )
         conversation.participants.set(users)
-        notify_conversation(conversation)
+        # Only the creator's own lists change now. The others hear about it with the first message.
+        notify_conversation_changed([request.user.pk], conversation.id)
         return Response(ConversationSerializer(conversation).data, status=status.HTTP_201_CREATED)
 
 
