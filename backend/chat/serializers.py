@@ -1,7 +1,7 @@
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
 
-from .models import Conversation, Device, Message
+from .models import Contact, Conversation, Device, Message
 from .otp import phone_from_token
 from .phone import normalize_ng_phone
 
@@ -94,6 +94,30 @@ class UserSerializer(serializers.ModelSerializer):
     class Meta:
         model = User
         fields = ["id", "phone", "name"]
+
+
+class ContactSerializer(serializers.ModelSerializer):
+    """Output shape for a contact: the saved account's phone and display name."""
+
+    phone = serializers.CharField(source="contact.username", read_only=True)
+    name = serializers.CharField(source="contact.first_name", read_only=True)
+
+    class Meta:
+        model = Contact
+        fields = ["id", "phone", "name"]
+        read_only_fields = ["id", "phone", "name"]
+
+
+class ContactCreateSerializer(serializers.Serializer):
+    """Input for adding a contact. Any accepted phone format; stored and matched in +234 form."""
+
+    phone = serializers.CharField()
+
+    def validate_phone(self, value):
+        try:
+            return normalize_ng_phone(value)
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc))
 
 
 class ConversationSerializer(serializers.ModelSerializer):
