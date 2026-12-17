@@ -2,6 +2,7 @@ package app.relay.data
 
 import android.content.Context
 import app.relay.data.api.ApiConversation
+import app.relay.data.api.ApiException
 import app.relay.data.api.ApiMessage
 import app.relay.data.api.ApiUser
 import app.relay.data.api.RelayApi
