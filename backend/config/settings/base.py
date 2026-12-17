@@ -1,6 +1,16 @@
+import os
+import re
 from pathlib import Path
 
+from django.core.exceptions import ImproperlyConfigured
+
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+# Test OTP. When set to a 6-digit code, that code passes signup for ANY number and no SMS is
+# sent. Leave it empty to turn test mode off. Set it per environment, never in shared code.
+TEST_OTP_CODE = os.environ.get("RELAY_TEST_OTP_CODE", "").strip()
+if TEST_OTP_CODE and not re.fullmatch(r"\d{6}", TEST_OTP_CODE):
+    raise ImproperlyConfigured("RELAY_TEST_OTP_CODE must be exactly 6 digits.")
 
 INSTALLED_APPS = [
     "django.contrib.admin",
