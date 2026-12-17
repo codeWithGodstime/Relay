@@ -1,10 +1,17 @@
 package app.relay.data
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.provider.ContactsContract
+import androidx.core.content.ContextCompat
 
 /** One number from the device address book, in +234 form, with the name saved on the device. */
 data class DeviceContact(val name: String, val phoneE164: String)
+
+/** True when the app may read the address book. */
+fun hasContactsPermission(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
 
 /**
  * Reads the device address book and returns each Nigerian number once, in +234 form.

@@ -1,6 +1,9 @@
 package app.relay.ui
 
+import android.Manifest
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -23,6 +26,8 @@ import app.relay.data.ContactPreview
 import app.relay.data.MessagePreview
 import app.relay.data.RelayRepository
 import app.relay.data.generatePassword
+import app.relay.data.hasContactsPermission
+import app.relay.data.readDeviceContacts
 import app.relay.data.api.ApiConversation
 import app.relay.data.api.ApiException
 import app.relay.data.formatNgPhone
@@ -82,6 +87,8 @@ fun RelayApp() {
     // Set by the server when the code is checked, and used by register.
     var verificationToken by remember { mutableStateOf("") }
     var codeWrong by remember { mutableStateOf(false) }
+    // True only after a new account is created, so the main shell asks for contacts access once.
+    var freshAccount by remember { mutableStateOf(false) }
 
     when (step) {
         Step.Splash -> SplashScreen(onDone = {
@@ -164,8 +171,10 @@ fun RelayApp() {
                     val password = generatePassword()
                     val result = background { repo.register(phone, name, password, verificationToken) }
                     busy = false
-                    result.onSuccess { step = Step.Main }
-                        .onFailure { error = it.userMessage() }
+                    result.onSuccess {
+                        freshAccount = true
+                        step = Step.Main
+                    }.onFailure { error = it.userMessage() }
                 }
             },
         )
@@ -187,6 +196,7 @@ fun RelayApp() {
         )
         Step.Main -> MainShell(
             repo = repo,
+            freshAccount = freshAccount,
             onLogout = {
                 repo.signOut()
                 phone = ""
@@ -198,7 +208,7 @@ fun RelayApp() {
 
 /** Bottom tabs plus the conversation view. Everything is loaded from the backend. */
 @Composable
-private fun MainShell(repo: RelayRepository, onLogout: () -> Unit) {
+private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -211,13 +221,28 @@ private fun MainShell(repo: RelayRepository, onLogout: () -> Unit) {
     var chatsState by remember { mutableStateOf(ChatsState.Loading) }
     var reloadKey by remember { mutableIntStateOf(0) }
 
+    // Saved contacts from the server, plus the device sync results (on Relay and invite).
     var contacts by remember { mutableStateOf<List<ContactPreview>>(emptyList()) }
+    var syncedOnRelay by remember { mutableStateOf<List<ContactPreview>>(emptyList()) }
+    var syncedInvite by remember { mutableStateOf<List<ContactPreview>>(emptyList()) }
     var contactsState by remember { mutableStateOf(ContactsState.Loading) }
     var contactsError by remember { mutableStateOf("") }
     var contactsKey by remember { mutableIntStateOf(0) }
     var addingContact by remember { mutableStateOf(false) }
     var addSaving by remember { mutableStateOf(false) }
     var addError by remember { mutableStateOf<String?>(null) }
+
+    // Any answer to the permission prompt bumps the key: a grant syncs, a denial shows the no-permission state.
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        contactsKey++
+    }
+
+    // A new account is asked for contacts access straight away.
+    LaunchedEffect(Unit) {
+        if (freshAccount && !hasContactsPermission(context)) {
+            permissionLauncher.launch(Manifest.permission.READ_CONTACTS)
+        }
+    }
 
     // Real-time: the socket is open while signed in. A new message or conversation reloads the chat list.
     DisposableEffect(Unit) {
@@ -251,18 +276,28 @@ private fun MainShell(repo: RelayRepository, onLogout: () -> Unit) {
             .onFailure { chatsState = ChatsState.Offline }
     }
 
-    // Loads the saved contact list from the server. Runs at sign-in, on retry, and when the tab opens.
+    // Syncs the device address book with Relay and loads the saved contacts. Runs when the Contacts
+    // tab opens, on retry, and after the permission answer. Key 0 is the first composition, which
+    // skips it so that sign-in does not read the address book.
     LaunchedEffect(contactsKey) {
+        if (contactsKey == 0) return@LaunchedEffect
+        if (!hasContactsPermission(context)) {
+            contactsState = ContactsState.NoPermission
+            return@LaunchedEffect
+        }
         contactsState = ContactsState.Loading
-        background { repo.loadContacts() }
-            .onSuccess {
-                contacts = it
-                contactsState = if (it.isEmpty()) ContactsState.Empty else ContactsState.Populated
-            }
-            .onFailure {
-                contactsError = it.userMessage()
-                contactsState = ContactsState.Failed
-            }
+        background {
+            val sync = repo.syncDeviceContacts(readDeviceContacts(context))
+            sync to repo.loadContacts()
+        }.onSuccess { (sync, saved) ->
+            syncedOnRelay = sync.onRelay
+            syncedInvite = sync.invite
+            contacts = saved
+            contactsState = if (mergeOnRelay(sync.onRelay, saved).isEmpty()) ContactsState.Empty else ContactsState.Populated
+        }.onFailure {
+            contactsError = it.userMessage()
+            contactsState = ContactsState.Failed
+        }
     }
 
     fun selectTab(next: MainTab) {
@@ -336,7 +371,8 @@ private fun MainShell(repo: RelayRepository, onLogout: () -> Unit) {
         )
         MainTab.Contacts -> ContactsScreen(
             state = contactsState,
-            contacts = contacts,
+            onRelay = mergeOnRelay(syncedOnRelay, contacts),
+            invite = syncedInvite,
             query = contactQuery,
             errorMessage = contactsError,
             onQueryChange = { contactQuery = it },
@@ -350,7 +386,7 @@ private fun MainShell(repo: RelayRepository, onLogout: () -> Unit) {
             },
             onRetry = { contactsKey++ },
             onInviteBySms = { /* SMS invites are not built yet. */ },
-            onAllowAccess = { /* Device contact access is not built yet. */ },
+            onAllowAccess = { permissionLauncher.launch(Manifest.permission.READ_CONTACTS) },
             bottomBar = bottomBar,
         )
         MainTab.Settings -> SettingsScreen(
@@ -511,6 +547,13 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
 
 // Fallback only. Real-time events refresh the chat at once; this catches anything missed while offline.
 private const val POLL_INTERVAL_MS = 10_000L
-private const val KEY_CHECK_INTERVAL_MS = 60_000L
 private const val TYPING_TTL_MS = 6_000L
 private const val TYPING_SEND_INTERVAL_MS = 3_000L
+private const val KEY_CHECK_INTERVAL_MS = 60_000L
+
+/** Contacts on Relay: the synced matches plus saved contacts not already in them, by name. */
+private fun mergeOnRelay(synced: List<ContactPreview>, saved: List<ContactPreview>): List<ContactPreview> {
+    fun digits(phone: String) = phone.filter { it.isDigit() }
+    val extra = saved.filter { s -> synced.none { digits(it.phone) == digits(s.phone) } }
+    return (synced + extra).sortedBy { it.name.lowercase() }
+}
