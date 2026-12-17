@@ -16,6 +16,7 @@ import app.relay.data.ContactException
 import app.relay.data.ContactPreview
 import app.relay.data.MessagePreview
 import app.relay.data.RelayRepository
+import app.relay.data.generatePassword
 import app.relay.data.api.ApiConversation
 import app.relay.data.api.ApiException
 import app.relay.data.formatNgPhone
@@ -148,10 +149,12 @@ fun RelayApp() {
             onBack = { step = Step.Verify },
             saving = busy,
             error = error,
-            onContinue = { name, password ->
+            onContinue = { name ->
                 busy = true
                 error = null
                 scope.launch {
+                    // The password is generated here and never shown to the user.
+                    val password = generatePassword()
                     val result = background { repo.register(phone, name, password, verificationToken) }
                     busy = false
                     result.onSuccess { step = Step.Main }
