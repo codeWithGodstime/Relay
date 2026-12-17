@@ -21,7 +21,14 @@ from .models import (
 )
 from .otp import ResendTooSoon, check_code, issue_code, make_token
 from .phone import normalize_ng_phone
-from .realtime import notify_conversation, notify_message, notify_reaction, notify_typing
+from .realtime import (
+    notify_conversation,
+    notify_conversation_changed,
+    notify_keys_low,
+    notify_message,
+    notify_reaction,
+    notify_typing,
+)
 from .serializers import (
     ContactCreateSerializer,
     ContactSerializer,
@@ -93,11 +100,37 @@ class OtpVerifyView(generics.GenericAPIView):
         return Response({"verification_token": make_token(phone)}, status=status.HTTP_200_OK)
 
 
-class MeView(generics.RetrieveAPIView):
+class MeView(generics.RetrieveDestroyAPIView):
+    """GET returns my account. DELETE deletes it, with my messages, keys, contacts and reactions."""
+
     serializer_class = UserSerializer
 
     def get_object(self):
         return self.request.user
+
+    def perform_destroy(self, user):
+        """
+        Removes the account and everything it wrote: its messages, keys, devices, contacts and reactions.
+        One-to-one threads end with the account, so they are removed for the other person too. In a group
+        the account is only taken out of the members, and the group stays for the rest.
+        """
+        with transaction.atomic():
+            mine = list(Conversation.objects.filter(participants=user))
+            direct = [c for c in mine if not c.is_group]
+            # The other person in each thread is told, on their socket, that the thread is gone.
+            direct_notice = [
+                (c.id, list(c.participants.exclude(pk=user.pk).values_list("pk", flat=True))) for c in direct
+            ]
+            Conversation.objects.filter(pk__in=[c.pk for c in direct]).delete()
+            group_ids = [c.pk for c in mine if c.is_group]
+            # The revoke signal closes this account's socket as the user row goes.
+            user.delete()
+            Conversation.objects.filter(participants=None).delete()
+            groups_left = list(Conversation.objects.filter(pk__in=group_ids))
+        for conversation_id, people in direct_notice:
+            notify_conversation_changed(people, conversation_id)
+        for conversation in groups_left:
+            notify_conversation(conversation)
 
 
 class DeviceListView(generics.ListCreateAPIView):
@@ -276,14 +309,14 @@ class ReactionView(generics.GenericAPIView):
             user=request.user,
             defaults={"ciphertext": serializer.validated_data["ciphertext"]},
         )
-        notify_reaction(conversation, message, request.user)
+        notify_reaction(conversation, message, request.user, reaction.id, reaction.ciphertext)
         return Response(ReactionSerializer(reaction).data, status=status.HTTP_200_OK)
 
     def delete(self, request, *args, **kwargs):
         conversation, message = self._message()
         deleted, _ = Reaction.objects.filter(message=message, user=request.user).delete()
         if deleted:
-            notify_reaction(conversation, message, request.user)
+            notify_reaction(conversation, message, request.user, 0, None)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -440,6 +473,8 @@ class PreKeyBundleView(generics.GenericAPIView):
             one_time = OneTimePreKey.objects.select_for_update().filter(user=user).first()
             if one_time is not None:
                 one_time.delete()
+                if OneTimePreKey.objects.filter(user=user).count() < LOW_WATER_MARK:
+                    notify_keys_low(user.pk)
         return Response(
             {
                 "device_id": BUNDLE_DEVICE_ID,

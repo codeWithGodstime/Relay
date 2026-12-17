@@ -9,7 +9,11 @@ class Conversation(models.Model):
     is_group = models.BooleanField(default=False)
     title = models.CharField(max_length=120, blank=True)
     created_by = models.ForeignKey(
-        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="created_conversations"
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="created_conversations",
     )
     created_at = models.DateTimeField(auto_now_add=True)
 

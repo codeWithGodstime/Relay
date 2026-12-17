@@ -55,14 +55,16 @@ class E2eeClient(context: Context, private val api: RelayApi) {
 
     private val store = PersistentSignalStore(context.applicationContext)
 
+    /** Serialises key uploads without blocking message encryption behind their network calls. */
+    private val keysLock = Any()
+
     /**
      * Makes sure this phone has an identity, that the server has its public keys, that the signed
      * pre-key is not older than [SIGNED_PRE_KEY_MAX_AGE_MS], and that there are enough one-time
      * pre-keys. Safe to call often: it does nothing when everything is in place. Call on sign-in,
      * on app start, and on a timer.
      */
-    @Synchronized
-    fun syncKeys() {
+    fun syncKeys(): Unit = synchronized(keysLock) {
         // A new local identity must always be published. The server may still hold the keys of a
         // previous install, and senders would be handed pre-keys this phone can no longer open.
         val created = !store.hasIdentity()
@@ -85,19 +87,19 @@ class E2eeClient(context: Context, private val api: RelayApi) {
      * peer's bundle and builds the session (X3DH + PQXDH). Later messages use the ratchet. Returns the
      * envelope string to store on the server.
      */
-    @Synchronized
     fun encrypt(peerPhone: String, plaintext: String): String {
         val address = SignalProtocolAddress(peerPhone, DEVICE_ID)
-        if (!store.containsSession(address)) {
-            val bundle = api.preKeyBundle(peerPhone)
-            startSession(address, bundle)
+        // The network call happens outside the lock, so a slow server never holds up other crypto work.
+        val bundle = if (synchronized(this) { store.containsSession(address) }) null else api.preKeyBundle(peerPhone)
+        synchronized(this) {
+            if (bundle != null && !store.containsSession(address)) startSession(address, bundle)
+            val message = try {
+                SessionCipher(store, address).encrypt(plaintext.toByteArray(StandardCharsets.UTF_8))
+            } catch (e: UntrustedIdentityException) {
+                throw untrusted(peerPhone)
+            }
+            return MessageEnvelope.wrap(message.type, message.serialize())
         }
-        val message = try {
-            SessionCipher(store, address).encrypt(plaintext.toByteArray(StandardCharsets.UTF_8))
-        } catch (e: UntrustedIdentityException) {
-            throw untrusted(peerPhone)
-        }
-        return MessageEnvelope.wrap(message.type, message.serialize())
     }
 
     /**

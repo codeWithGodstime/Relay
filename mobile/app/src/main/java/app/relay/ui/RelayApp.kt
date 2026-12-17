@@ -245,6 +245,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
     val context = LocalContext.current
 
     var tab by remember { mutableStateOf(MainTab.Chats) }
+    var deleting by remember { mutableStateOf(false) }
     var openChat by remember { mutableStateOf<ChatPreview?>(null) }
     // The last chat that was opened. It stays set while the conversation slides away, so it does not vanish mid-exit.
     var displayedChat by remember { mutableStateOf<ChatPreview?>(null) }
@@ -287,25 +288,40 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
         if (needsLocalNetworkPermission(context)) localNetworkLauncher.launch(LOCAL_NETWORK_PERMISSION)
     }
 
-    // Real-time: the socket is open while signed in. A new message or conversation reloads the chat list.
+    // Real-time: the socket is open while signed in and drives every update here. Nothing polls.
     DisposableEffect(Unit) {
         repo.realtime.connect()
         onDispose { repo.realtime.disconnect() }
     }
     LaunchedEffect(Unit) {
         repo.realtime.events.collect { event ->
-            if (event is RealtimeEvent.Message || event is RealtimeEvent.Conversation) reloadKey++
+            when (event) {
+                is RealtimeEvent.Message -> {
+                    val chat = chats.firstOrNull { it.conversationId == event.conversationId }
+                    if (chat == null) {
+                        reloadKey++ // a thread this list does not have yet: load the list once
+                    } else {
+                        // Our own sends already show their text (see onSent). Others are decrypted here, once.
+                        val text = if (event.senderId == repo.myUserId) null
+                        else background { repo.receive(event, chat.phone) }.getOrNull()?.text
+                        val updated = chat.copy(preview = text ?: chat.preview, time = repo.previewTime(event.createdAt))
+                        chats = listOf(updated) + chats.filterNot { it.conversationId == chat.conversationId }
+                    }
+                }
+                is RealtimeEvent.Conversation -> reloadKey++
+                // The socket is back after a drop: the chats list may have failed to load, so try once more.
+                is RealtimeEvent.Connected -> if (chatsState == ChatsState.Offline) reloadKey++
+                is RealtimeEvent.KeysLow -> background { repo.maintainKeys() }
+                else -> Unit
+            }
         }
     }
 
-    // Keeps this phone's encryption keys on the server: uploads the identity once, and tops up
-    // one-time pre-keys whenever the server reports they are running low.
+    // Keeps this phone's encryption keys on the server. Checked when the app opens, and again whenever the
+    // server reports that the one-time pre-keys are running low (see the collector above).
     LaunchedEffect(Unit) {
         background { repo.registerDevice() } // records this phone model on the account; a failure is retried next launch
-        while (isActive) {
-            background { repo.maintainKeys() }
-            delay(KEY_CHECK_INTERVAL_MS)
-        }
+        background { repo.maintainKeys() }
     }
 
     // Loads conversations and previews for the chats tab. A failure shows the offline banner and retries;
@@ -319,13 +335,6 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                     .onFailure { chatsState = ChatsState.Offline }
             }
             .onFailure { chatsState = ChatsState.Offline }
-    }
-
-    // While the server cannot be reached, retry the chats list every few seconds so it fills in by itself.
-    LaunchedEffect(chatsState, reloadKey) {
-        if (chatsState != ChatsState.Offline) return@LaunchedEffect
-        delay(OFFLINE_RETRY_MS)
-        reloadKey++
     }
 
     // Syncs the device address book with Relay and loads the saved contacts. Runs when the Contacts
@@ -416,6 +425,18 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                     phone = formatNgPhone(repo.myPhone),
                     onOpenRow = { /* Settings sub-screens are not built yet. */ },
                     onLogout = onLogout,
+                    deleting = deleting,
+                    onDeleteAccount = {
+                        deleting = true
+                        scope.launch {
+                            background { repo.deleteAccount() }
+                                .onSuccess { onLogout() }
+                                .onFailure {
+                                    deleting = false
+                                    Toast.makeText(context, it.userMessage(), Toast.LENGTH_LONG).show()
+                                }
+                        }
+                    },
                     bottomBar = bottomBar,
                 )
             }
@@ -430,9 +451,11 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                 ConversationHost(
                     repo = repo,
                     chat = chat,
-                    onBack = {
-                        openChat = null
-                        reloadKey++
+                    onBack = { openChat = null },
+                    onSent = { text ->
+                        // Show our own latest text in the chats list at once. Nothing is fetched.
+                        val now = repo.previewTime(java.time.Instant.now().toString())
+                        chats = chats.map { if (it.conversationId == chat.conversationId) it.copy(preview = text, time = now) else it }
                     },
                 )
             }
@@ -478,7 +501,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
  * A failed send stays in the list with `failed = true` so the user can retry.
  */
 @Composable
-private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: () -> Unit) {
+private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: () -> Unit, onSent: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var state by remember { mutableStateOf(ConversationState.Loading) }
@@ -500,6 +523,19 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         security = background { repo.securityInfo(chat.phone) }.getOrNull()
     }
 
+    // The whole thread is loaded once, when the chat opens. After that the socket delivers every change.
+    suspend fun refresh() {
+        background { repo.loadMessages(chat.conversationId, chat.phone) }
+            .onSuccess { server ->
+                // Keep unsent or failed local messages at the end.
+                val local = items.filter { it.id < 0 }
+                items = server + local
+                state = if (items.isEmpty()) ConversationState.Empty else ConversationState.Populated
+            }
+            .onFailure { state = ConversationState.Offline }
+        reloadSecurity()
+    }
+
     /**
      * A message from the other person arrived over the socket. Decrypts just that one and appends it. Only if
      * it cannot be read here does the screen fetch the whole thread.
@@ -514,18 +550,6 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         state = ConversationState.Populated
     }
 
-    suspend fun refresh() {
-        background { repo.loadMessages(chat.conversationId, chat.phone) }
-            .onSuccess { server ->
-                // Keep unsent or failed local messages at the end.
-                val local = items.filter { it.id < 0 }
-                items = server + local
-                state = if (items.isEmpty()) ConversationState.Empty else ConversationState.Populated
-            }
-            .onFailure { state = ConversationState.Offline }
-        reloadSecurity()
-    }
-
     // Sets this phone's reaction on a message. Tapping the emoji already set removes it. The change shows at
     // once; the server's answer (or a refresh after a failure) confirms it.
     fun react(message: MessagePreview, emoji: String) {
@@ -537,8 +561,11 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
                 if (removing) repo.unreact(chat.conversationId, message.id)
                 else repo.react(chat.conversationId, chat.phone, message.id, emoji)
             }
-            result.onFailure { Toast.makeText(context, it.userMessage(), Toast.LENGTH_SHORT).show() }
-            refresh()
+            // Success needs nothing more: the change is already on screen, and the socket confirms it to the others.
+            result.onFailure {
+                Toast.makeText(context, it.userMessage(), Toast.LENGTH_SHORT).show()
+                refresh() // undo the optimistic change from the server's copy
+            }
         }
     }
 
@@ -548,6 +575,7 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
                 .onSuccess { saved ->
                     // Swap the pending bubble for the saved one in place. No re-fetch, so no duplicate and no second animation.
                     items = items.map { m -> if (m.id == localId) saved else m }
+                    onSent(saved.text)
                 }
                 .onFailure {
                     items = items.map { m -> if (m.id == localId) m.copy(failed = true) else m }
@@ -555,27 +583,29 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         }
     }
 
-    LaunchedEffect(chat.conversationId) {
-        while (isActive) {
-            refresh()
-            delay(POLL_INTERVAL_MS)
-        }
-    }
+    LaunchedEffect(chat.conversationId) { refresh() }
 
-    // Live events for this chat: new messages reload it, and typing events update the indicator.
+    // Live events for this chat: new messages are added, reactions and typing update in place.
     LaunchedEffect(chat.conversationId) {
         repo.realtime.events.collect { event ->
             when (event) {
                 is RealtimeEvent.Message -> if (event.conversationId == chat.conversationId) {
-                    // This phone's own sends are already on screen from the REST reply, so skip the socket copy.
+                    // This phone's own sends are already on screen from the server's answer, so skip the echo.
                     if (event.senderId != repo.myUserId) receive(event)
                 }
-                is RealtimeEvent.Reaction -> if (event.conversationId == chat.conversationId) refresh()
+                is RealtimeEvent.Reaction -> if (event.conversationId == chat.conversationId && event.userId != repo.myUserId) {
+                    // This phone's own reactions are already on screen. Only the other person's change is applied.
+                    val emoji = if (event.removed) null
+                    else background { repo.receiveReaction(event, chat.phone) }.getOrNull()
+                    if (event.removed || emoji != null) {
+                        items = items.map { if (it.id == event.messageId) it.withReactionFrom(event.userId, emoji) else it }
+                    }
+                }
                 is RealtimeEvent.Typing -> if (event.conversationId == chat.conversationId) {
                     if (event.active) typingUntil[event.name] = System.currentTimeMillis() + TYPING_TTL_MS
                     else typingUntil.remove(event.name)
                 }
-                is RealtimeEvent.Conversation -> Unit
+                is RealtimeEvent.Conversation, is RealtimeEvent.Connected, is RealtimeEvent.KeysLow -> Unit
             }
         }
     }
@@ -604,6 +634,7 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
                 scope.launch {
                     background { repo.acceptKeyChange(chat.phone) }
                     reloadSecurity()
+                    refresh() // messages held back for the new code can be read now
                 }
             },
         )
@@ -661,12 +692,8 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
     )
 }
 
-// Fallback only. Real-time events refresh the chat at once; this catches anything missed while offline.
-private const val POLL_INTERVAL_MS = 10_000L
-private const val OFFLINE_RETRY_MS = 5_000L
 private const val TYPING_TTL_MS = 6_000L
 private const val TYPING_SEND_INTERVAL_MS = 3_000L
-private const val KEY_CHECK_INTERVAL_MS = 60_000L
 
 /** Contacts on Relay: the synced matches plus saved contacts not already in them, by name. */
 private fun mergeOnRelay(synced: List<ContactPreview>, saved: List<ContactPreview>): List<ContactPreview> {

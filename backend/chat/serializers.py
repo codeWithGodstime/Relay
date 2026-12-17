@@ -136,11 +136,16 @@ class ContactSyncSerializer(serializers.Serializer):
 
 class ConversationSerializer(serializers.ModelSerializer):
     participants = UserSerializer(many=True, read_only=True)
+    last_message = serializers.SerializerMethodField()
 
     class Meta:
         model = Conversation
-        fields = ["id", "is_group", "title", "participants", "created_at"]
+        fields = ["id", "is_group", "title", "participants", "created_at", "last_message"]
         read_only_fields = ["id", "created_at"]
+
+    def get_last_message(self, conversation):
+        last = conversation.messages.select_related("sender").order_by("-id").first()
+        return MessageSerializer(last).data if last is not None else None
 
 
 class StartConversationSerializer(serializers.Serializer):

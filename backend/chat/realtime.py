@@ -7,7 +7,9 @@ Events (what the phone receives over the socket):
   chat.message      a new message was stored in a conversation
   chat.typing       someone started or stopped typing
   chat.conversation a conversation was created that includes this account
-  chat.reaction     someone reacted to, or removed a reaction from, a message
+  chat.reaction     someone reacted to, or removed a reaction from, a message (carries the ciphertext)
+  chat.keys_low     this account's one-time pre-keys are running low
+  chat.revoked      this account was deleted or disabled; the socket closes (code 4401)
 """
 
 from asgiref.sync import async_to_sync
@@ -69,7 +71,13 @@ def notify_conversation(conversation: Conversation) -> None:
     )
 
 
-def notify_reaction(conversation: Conversation, message, user) -> None:
+def notify_conversation_changed(user_ids, conversation_id: int) -> None:
+    """The list of conversations changed for these people (a thread was removed, or someone left it)."""
+    _publish(list(user_ids), {"type": "chat.conversation", "conversation_id": conversation_id})
+
+
+def notify_reaction(conversation: Conversation, message, user, reaction_id: int, ciphertext: str | None) -> None:
+    # ciphertext is None (and reaction_id 0) when the reaction was removed.
     _publish(
         _participant_ids(conversation),
         {
@@ -77,8 +85,22 @@ def notify_reaction(conversation: Conversation, message, user) -> None:
             "conversation_id": conversation.id,
             "message_id": message.id,
             "user_id": user.pk,
+            "reaction_id": reaction_id,
+            "ciphertext": ciphertext or "",
+            "removed": ciphertext is None,
         },
     )
+
+
+def notify_keys_low(user_id: int) -> None:
+    # The server is running short of one-time pre-keys for this account. The phone uploads more.
+    _publish([user_id], {"type": "chat.keys_low"})
+
+
+def notify_revoked(user_id: int) -> None:
+    # Sign-in is checked only when the socket opens. Without this, a deleted or disabled account keeps
+    # receiving messages on its open socket until the app restarts.
+    _publish([user_id], {"type": "chat.revoked"})
 
 
 def set_typing(conversation: Conversation, user, active: bool) -> None:

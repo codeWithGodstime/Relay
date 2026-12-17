@@ -7,6 +7,7 @@ import app.relay.crypto.E2eeClient
 import app.relay.crypto.E2eeException
 import app.relay.data.api.RealtimeClient
 import app.relay.data.api.RealtimeEvent
+import app.relay.data.api.RealtimeOffline
 import app.relay.data.api.ApiConversation
 import app.relay.data.api.ApiException
 import app.relay.data.api.ApiMessage
@@ -17,6 +18,7 @@ import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import org.json.JSONObject
 import java.util.Locale
 
 /** A contact call failed. The message is written for the user and can be shown as is. */
@@ -37,8 +39,16 @@ class RelayRepository(context: Context) {
     private val e2ee = E2eeClient(context.applicationContext, api)
     private val plaintext = PlaintextCache(context.applicationContext)
 
+    /** One decryption at a time. A ratchet message can only be decrypted once, so the socket and the screen must not both try. */
+    private val decryptLock = Any()
+
     /** The WebSocket for real-time events. Connect while signed in; see [RealtimeClient]. */
-    val realtime = RealtimeClient(BuildConfig.WS_URL) { session.credentials() }
+    val realtime = RealtimeClient(
+        url = BuildConfig.WS_URL,
+        credentials = { session.credentials() },
+        lastMessageId = { session.lastMessageId },
+        rememberMessageId = { session.lastMessageId = it },
+    )
 
     val isSignedIn: Boolean get() = session.isSignedIn
     val myUserId: Long get() = session.userId
@@ -129,9 +139,11 @@ class RelayRepository(context: Context) {
     }
 
     /** Conversations, each with its latest message as the preview. */
+    /** The chats list from the conversations already loaded. Each thread's last message comes with them: no extra requests. */
     fun loadChats(conversations: List<ApiConversation>): List<ChatPreview> =
         conversations.map { conversation ->
-            val last = api.messages(conversation.id).lastOrNull()
+            val last = conversation.lastMessage
+            session.lastMessageId = maxOf(session.lastMessageId, last?.id ?: 0L)
             val others = conversation.others()
             ChatPreview(
                 conversationId = conversation.id,
@@ -218,8 +230,11 @@ class RelayRepository(context: Context) {
     }
 
     /** Messages in one conversation, decrypted where this phone holds the key. [peerPhone] is the other person. */
-    fun loadMessages(conversationId: Long, peerPhone: String): List<MessagePreview> =
-        api.messages(conversationId).map { it.toPreview(peerPhone) }
+    fun loadMessages(conversationId: Long, peerPhone: String): List<MessagePreview> {
+        val messages = api.messages(conversationId)
+        messages.maxOfOrNull { it.id }?.let { session.lastMessageId = it }
+        return messages.map { it.toPreview(peerPhone) }
+    }
 
     /**
      * Encrypts [text] for [peerPhone], posts it, and remembers the text locally, since this phone cannot
@@ -228,9 +243,35 @@ class RelayRepository(context: Context) {
     fun send(conversationId: Long, peerPhone: String, text: String, replyTo: Long? = null): MessagePreview {
         if (peerPhone.isEmpty()) throw E2eeException("Group chats are not end-to-end encrypted yet.")
         val ciphertext = e2ee.encrypt(peerPhone, text)
-        val saved = api.sendMessage(conversationId, ciphertext, replyTo)
+        val saved = try {
+            val fields = JSONObject().put("conversation_id", conversationId).put("ciphertext", ciphertext)
+            if (replyTo != null) fields.put("reply_to", replyTo)
+            api.messageFrom(realtime.request("send", fields).getJSONObject("message"))
+        } catch (e: RealtimeOffline) {
+            api.sendMessage(conversationId, ciphertext, replyTo) // no socket: the same send over REST
+        }
         plaintext.put(saved.id, text)
+        session.lastMessageId = saved.id
         return saved.toPreview(peerPhone)
+    }
+
+    /**
+     * The emoji of a reaction event from the other person, decrypted here (a ratchet message decrypts once, so
+     * the result is cached). Null when it was removed or cannot be read.
+     */
+    fun receiveReaction(event: RealtimeEvent.Reaction, peerPhone: String): String? =
+        synchronized(decryptLock) { receiveReactionUnlocked(event, peerPhone) }
+
+    private fun receiveReactionUnlocked(event: RealtimeEvent.Reaction, peerPhone: String): String? {
+        if (event.removed || peerPhone.isEmpty()) return null
+        plaintext.getReaction(event.reactionId)?.let { return it }
+        val emoji = try {
+            e2ee.decrypt(peerPhone, event.ciphertext)
+        } catch (e: Exception) {
+            null
+        } ?: return null
+        plaintext.putReaction(event.reactionId, emoji)
+        return emoji
     }
 
     /**
@@ -239,7 +280,7 @@ class RelayRepository(context: Context) {
      */
     fun receive(event: RealtimeEvent.Message, peerPhone: String): MessagePreview? {
         if (peerPhone.isEmpty() || event.ciphertext.isEmpty()) return null
-        return runCatching {
+        return synchronized(decryptLock) { runCatching {
             ApiMessage(
                 id = event.messageId,
                 conversationId = event.conversationId,
@@ -248,8 +289,11 @@ class RelayRepository(context: Context) {
                 replyTo = event.replyTo,
                 createdAt = event.createdAt.ifEmpty { java.time.Instant.now().toString() },
             ).toPreview(peerPhone)
-        }.getOrNull()
+        }.getOrNull() }
     }
+
+    /** The time shown beside a message in the chats list. */
+    fun previewTime(createdAt: String): String = formatTime(createdAt)
 
     /**
      * Sets this phone's reaction on a message to [emoji], replacing an earlier one. The emoji is encrypted
@@ -258,20 +302,42 @@ class RelayRepository(context: Context) {
     fun react(conversationId: Long, peerPhone: String, messageId: Long, emoji: String) {
         if (peerPhone.isEmpty()) throw E2eeException("Reactions are only available in one-to-one chats.")
         val ciphertext = e2ee.encrypt(peerPhone, emoji)
-        val saved = api.putReaction(conversationId, messageId, ciphertext)
-        plaintext.putReaction(saved.id, emoji)
+        val reactionId = try {
+            val fields = JSONObject()
+                .put("conversation_id", conversationId)
+                .put("message_id", messageId)
+                .put("ciphertext", ciphertext)
+            api.reactionFrom(realtime.request("react", fields).getJSONObject("reaction")).id
+        } catch (e: RealtimeOffline) {
+            api.putReaction(conversationId, messageId, ciphertext).id // no socket: the same change over REST
+        }
+        plaintext.putReaction(reactionId, emoji)
     }
 
     /** Removes this phone's reaction from a message. */
-    fun unreact(conversationId: Long, messageId: Long) = api.deleteReaction(conversationId, messageId)
+    fun unreact(conversationId: Long, messageId: Long) {
+        val fields = JSONObject().put("conversation_id", conversationId).put("message_id", messageId)
+        try {
+            realtime.request("unreact", fields)
+        } catch (e: RealtimeOffline) {
+            api.deleteReaction(conversationId, messageId)
+        }
+    }
+
+    /** Removes this account from the server: messages, keys, contacts, reactions. Then forgets everything on this phone. */
+    fun deleteAccount() {
+        api.deleteAccount()
+        realtime.disconnect()
+        e2ee.wipe()
+        plaintext.clear()
+        session.clear()
+    }
 
     private fun ApiMessage.toPreview(peerPhone: String): MessagePreview {
         // Each emoji once, with how many people picked it. The reaction ids are kept so each one decrypts once.
-        val emojiByReaction = reactions.mapNotNull { r -> readReaction(r, peerPhone)?.let { r.userId to it } }
-        val mine = emojiByReaction.firstOrNull { it.first == myUserId }?.second
-        val chips = emojiByReaction.groupingBy { it.second }.eachCount().map { (emoji, count) ->
-            ReactionChip(emoji = emoji, count = count, mine = emoji == mine)
-        }
+        val emojiByUser = reactions.mapNotNull { r -> readReaction(r, peerPhone)?.let { r.userId to it } }.toMap()
+        val mine = emojiByUser[myUserId]
+        val others = emojiByUser.filterKeys { it != myUserId }
         return MessagePreview(
             id = id,
             text = readText(this),
@@ -279,14 +345,18 @@ class RelayRepository(context: Context) {
             time = formatTime(createdAt),
             read = false,
             sentAt = epochMillis(createdAt),
-            reactions = chips,
+            reactions = MessagePreview.chipsOf(others, mine),
             myReaction = mine,
             replyToId = replyTo,
+            othersReactions = others,
         )
     }
 
     /** The emoji of one reaction, from the cache first. Null when it cannot be read. */
-    private fun readReaction(reaction: ApiReaction, peerPhone: String): String? {
+    private fun readReaction(reaction: ApiReaction, peerPhone: String): String? =
+        synchronized(decryptLock) { readReactionUnlocked(reaction, peerPhone) }
+
+    private fun readReactionUnlocked(reaction: ApiReaction, peerPhone: String): String? {
         plaintext.getReaction(reaction.id)?.let { return it }
         // Only the other person's reactions are decrypted here. Our own are always in the cache.
         if (reaction.userId == myUserId || peerPhone.isEmpty()) return null
@@ -303,7 +373,9 @@ class RelayRepository(context: Context) {
      * The text of one message. Uses the local cache first. A message decrypts once, so a new text is
      * cached as soon as it is read. Sent messages are cached when they are sent.
      */
-    private fun readText(message: ApiMessage): String {
+    private fun readText(message: ApiMessage): String = synchronized(decryptLock) { readTextUnlocked(message) }
+
+    private fun readTextUnlocked(message: ApiMessage): String {
         plaintext.get(message.id)?.let { return it }
         if (message.sender.id == myUserId) return SENT_ELSEWHERE
         val text = try {

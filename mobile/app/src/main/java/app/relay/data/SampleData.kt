@@ -41,27 +41,31 @@ data class MessagePreview(
     val myReaction: String? = null,
     /** Id of the message this one replies to, or null. The screen finds that message's text to quote it. */
     val replyToId: Long? = null,
+    /** Emoji chosen by the other people in the chat, by user id. This phone's own choice is [myReaction]. */
+    val othersReactions: Map<Long, String> = emptyMap(),
 ) {
     /**
      * This message with this phone's reaction set to [emoji] (or removed when null). Used to update the
      * screen at once, before the server confirms.
      */
-    fun withMyReaction(emoji: String?): MessagePreview {
-        val others = reactions.mapNotNull { chip ->
-            when {
-                !chip.mine -> chip
-                chip.count > 1 -> chip.copy(count = chip.count - 1, mine = false)
-                else -> null
-            }
+    fun withMyReaction(emoji: String?): MessagePreview =
+        copy(myReaction = emoji, reactions = chipsOf(othersReactions, emoji))
+
+    /** This message with another person's reaction set to [emoji], or removed when null. */
+    fun withReactionFrom(userId: Long, emoji: String?): MessagePreview {
+        val map = othersReactions.toMutableMap()
+        if (emoji == null) map.remove(userId) else map[userId] = emoji
+        return copy(othersReactions = map, reactions = chipsOf(map, myReaction))
+    }
+
+    companion object {
+        /** Each emoji once, with how many people picked it, and whether it is this phone's own. */
+        fun chipsOf(others: Map<Long, String>, mine: String?): List<ReactionChip> {
+            val counts = linkedMapOf<String, Int>()
+            others.values.forEach { counts[it] = (counts[it] ?: 0) + 1 }
+            if (mine != null) counts[mine] = (counts[mine] ?: 0) + 1
+            return counts.map { (emoji, count) -> ReactionChip(emoji, count, mine = emoji == mine) }
         }
-        val updated = if (emoji == null) {
-            others
-        } else {
-            val at = others.indexOfFirst { it.emoji == emoji }
-            if (at >= 0) others.toMutableList().also { it[at] = it[at].copy(count = it[at].count + 1, mine = true) }
-            else others + ReactionChip(emoji, count = 1, mine = true)
-        }
-        return copy(reactions = updated, myReaction = emoji)
     }
 }
 

@@ -20,6 +20,8 @@ data class ApiConversation(
     val title: String,
     val participants: List<ApiUser>,
     val createdAt: String,
+    /** The newest message in the thread, so the chats list needs no second request. Null when empty. */
+    val lastMessage: ApiMessage? = null,
 )
 
 /** One row from `contacts/sync/`. [name] is the server's name for the number, or null when it is not on Relay. */
@@ -107,6 +109,11 @@ class RelayApi(
 
     fun me(): ApiUser = parseUser(request("GET", "me/"))
 
+    /** Deletes this account on the server, with its messages, keys, contacts and reactions. */
+    fun deleteAccount() {
+        request("DELETE", "me/")
+    }
+
     fun conversations(): List<ApiConversation> {
         val array = JSONArray(request("GET", "conversations/"))
         return List(array.length()) { parseConversation(array.getJSONObject(it)) }
@@ -157,7 +164,7 @@ class RelayApi(
         return List(array.length()) { parseMessage(array.getJSONObject(it)) }
     }
 
-    /** Posts an encrypted message. [replyTo] is the id of the message it answers, in the same conversation. */
+    /** Posts an encrypted message over REST. Used only when the socket is closed; see [RealtimeClient.request]. */
     fun sendMessage(conversationId: Long, ciphertext: String, replyTo: Long? = null): ApiMessage {
         val body = JSONObject().put("ciphertext", ciphertext)
         if (replyTo != null) body.put("reply_to", replyTo)
@@ -333,8 +340,15 @@ class RelayApi(
             title = json.optString("title", ""),
             participants = List(participants.length()) { parseUser(participants.getJSONObject(it)) },
             createdAt = json.getString("created_at"),
+            lastMessage = json.optJSONObject("last_message")?.let { parseMessage(it) },
         )
     }
+
+    /** A message from a socket answer or a REST body, in the same shape. */
+    fun messageFrom(json: JSONObject): ApiMessage = parseMessage(json)
+
+    /** A reaction from a socket answer or a REST body. */
+    fun reactionFrom(json: JSONObject): ApiReaction = parseReaction(json)
 
     private fun parseReaction(json: JSONObject) = ApiReaction(
         id = json.getLong("id"),
