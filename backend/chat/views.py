@@ -24,6 +24,7 @@ from .serializers import (
     OtpVerifySerializer,
     RegisterSerializer,
     SignalIdentitySerializer,
+    SignedPreKeyRotationSerializer,
     StartConversationSerializer,
     UserSerializer,
 )
@@ -263,6 +264,43 @@ class SignalIdentityView(generics.GenericAPIView):
         return Response({"uploaded": True}, status=status.HTTP_200_OK)
 
 
+class SignedPreKeyRotateView(generics.GenericAPIView):
+    """
+    PUT replaces the signed pre-key and the last-resort Kyber pre-key. The phone does this about once a
+    week. The id must be new, so an old signed key is never reused. One-time pre-keys are kept.
+    """
+
+    serializer_class = SignedPreKeyRotationSerializer
+    permission_classes = [IsAuthenticated]
+
+    def put(self, request, *args, **kwargs):
+        identity = SignalIdentity.objects.filter(user=request.user).first()
+        if identity is None:
+            return Response(
+                {"detail": "Upload your identity keys first."}, status=status.HTTP_404_NOT_FOUND
+            )
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        signed = serializer.validated_data["signed_prekey"]
+        kyber = serializer.validated_data["kyber_prekey"]
+        if signed["id"] == identity.signed_prekey_id:
+            return Response(
+                {"signed_prekey": ["Use a new id for the rotated signed pre-key."]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        identity.signed_prekey_id = signed["id"]
+        identity.signed_prekey = signed["public_key"]
+        identity.signed_prekey_signature = signed["signature"]
+        identity.kyber_prekey_id = kyber["id"]
+        identity.kyber_prekey = kyber["public_key"]
+        identity.kyber_prekey_signature = kyber["signature"]
+        identity.save()  # updated_at moves forward; /keys/status/ reports it
+        return Response(
+            {"signed_prekey_id": identity.signed_prekey_id, "updated_at": identity.updated_at},
+            status=status.HTTP_200_OK,
+        )
+
+
 class OneTimePreKeyUploadView(generics.GenericAPIView):
     """
     POST adds one-time pre-keys. Ids already stored are skipped, so a retry is safe. Refuses an upload
@@ -303,9 +341,12 @@ class PreKeyStatusView(generics.GenericAPIView):
 
     def get(self, request, *args, **kwargs):
         remaining = OneTimePreKey.objects.filter(user=request.user).count()
+        identity = SignalIdentity.objects.filter(user=request.user).first()
         return Response(
             {
-                "identity_uploaded": SignalIdentity.objects.filter(user=request.user).exists(),
+                "identity_uploaded": identity is not None,
+                "signed_prekey_id": identity.signed_prekey_id if identity else None,
+                "signed_prekey_updated_at": identity.updated_at if identity else None,
                 "one_time_prekeys": remaining,
                 "low": remaining < LOW_WATER_MARK,
                 "low_water_mark": LOW_WATER_MARK,

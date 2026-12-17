@@ -11,6 +11,7 @@ urlpatterns = [
     path("contacts/", views.ContactListCreateView.as_view(), name="contacts"),
     path("contacts/sync/", views.ContactSyncView.as_view(), name="contacts-sync"),
     path("keys/identity/", views.SignalIdentityView.as_view(), name="keys-identity"),
+    path("keys/signed-prekey/", views.SignedPreKeyRotateView.as_view(), name="keys-signed-prekey"),
     path("keys/prekeys/", views.OneTimePreKeyUploadView.as_view(), name="keys-prekeys"),
     path("keys/status/", views.PreKeyStatusView.as_view(), name="keys-status"),
     path("keys/bundle/<str:phone>/", views.PreKeyBundleView.as_view(), name="keys-bundle"),

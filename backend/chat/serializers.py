@@ -237,3 +237,10 @@ class OneTimePreKeyUploadSerializer(serializers.Serializer):
         if len(set(ids)) != len(ids):
             raise serializers.ValidationError("Pre-key ids must be unique in one upload.")
         return value
+
+
+class SignedPreKeyRotationSerializer(serializers.Serializer):
+    """Input for `keys/signed-prekey/`: a new signed pre-key and Kyber pre-key. One-time keys are not touched."""
+
+    signed_prekey = SignedPreKeySerializer()
+    kyber_prekey = KyberPreKeySerializer()
