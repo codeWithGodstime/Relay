@@ -17,9 +17,11 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        // Backend base URL: the Render deployment of backend/ (HTTPS).
-        // For a local backend, point this at http://10.0.2.2:8000/api/ (the emulator's alias for the host).
-        buildConfigField("String", "API_BASE_URL", "\"https://relay-api-t9z3.onrender.com/api/\"")
+        // Backend base URL. Defaults to the Render deployment of backend/ (HTTPS).
+        // Override per build, e.g. -PrelayApiBaseUrl=https://<id>.ngrok-free.app/api/ to test against a local backend.
+        val apiBaseUrl = (project.findProperty("relayApiBaseUrl") as String?)
+            ?: "https://relay-api-t9z3.onrender.com/api/"
+        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
     }
 
     buildFeatures {
