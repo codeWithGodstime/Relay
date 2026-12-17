@@ -36,6 +36,23 @@ class Device(models.Model):
         return f"{self.user} - {self.model}"
 
 
+class Contact(models.Model):
+    """A saved contact: `owner` has added `contact`, a registered Relay account, by phone number."""
+
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="contacts")
+    contact = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="saved_by"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "id"]
+        constraints = [models.UniqueConstraint(fields=["owner", "contact"], name="unique_contact_per_owner")]
+
+    def __str__(self):
+        return f"{self.owner} -> {self.contact}"
+
+
 class Message(models.Model):
     """
     The server stores only libsignal ciphertext (base64 envelope) and never
