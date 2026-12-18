@@ -33,13 +33,13 @@ def store_message(user, conversation: Conversation, ciphertext: str, reply_to_id
     return message
 
 
-def _reactable(conversation: Conversation) -> None:
+def ensure_reactable(conversation: Conversation) -> None:
     if conversation.is_group:
         raise ServiceError("Reactions are only available in one-to-one chats for now.")
 
 
 def set_reaction(user, conversation: Conversation, message: Message, ciphertext: str) -> Reaction:
-    _reactable(conversation)
+    ensure_reactable(conversation)
     if not isinstance(ciphertext, str) or not ciphertext or len(ciphertext) > 4096:
         raise ServiceError("ciphertext is required.")
     reaction, _ = Reaction.objects.update_or_create(
@@ -50,7 +50,7 @@ def set_reaction(user, conversation: Conversation, message: Message, ciphertext:
 
 
 def clear_reaction(user, conversation: Conversation, message: Message) -> None:
-    _reactable(conversation)
+    ensure_reactable(conversation)
     deleted, _ = Reaction.objects.filter(message=message, user=user).delete()
     if deleted:
         notify_reaction(conversation, message, user, 0, None)

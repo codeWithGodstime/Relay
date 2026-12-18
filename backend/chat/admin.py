@@ -6,7 +6,7 @@ admin.site.register(Conversation)
 admin.site.register(Message)
 
 
-def _short(value: str, length: int = 16) -> str:
+def shorten(value: str, length: int = 16) -> str:
     return f"{value[:length]}..." if value and len(value) > length else value
 
 
@@ -45,7 +45,7 @@ class SignalIdentityAdmin(admin.ModelAdmin):
 
     @admin.display(description="identity key")
     def identity_key_short(self, obj):
-        return _short(obj.identity_key)
+        return shorten(obj.identity_key)
 
 
 @admin.register(OneTimePreKey)
@@ -62,4 +62,4 @@ class OneTimePreKeyAdmin(admin.ModelAdmin):
 
     @admin.display(description="public key")
     def public_key_short(self, obj):
-        return _short(obj.public_key)
+        return shorten(obj.public_key)

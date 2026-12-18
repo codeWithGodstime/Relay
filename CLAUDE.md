@@ -22,6 +22,14 @@ Backend (run from `backend/`, Windows venv at `.venv`):
 - Check: `.venv\Scripts\python manage.py check`
 - Production settings need `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS`, and select with `DJANGO_SETTINGS_MODULE=config.settings.production`.
 
+## Code style (Python)
+
+- **No private functions.** Do not prefix functions or methods with `_`. Do not add new ones either.
+- **Inline single-use code.** If a helper is called from only one place, put its code at that call site. Do not split a block into a function just to name it.
+- **Extract only reusable code.** Keep a helper as a normal (non-underscore) function only when several places call it. Two call sites in the same file count as reuse.
+- **Thread boundary exception.** The one place a sync callable is needed is `database_sync_to_async(...)` in async code (for example `ChatConsumer.write_to_db`). Keep that as the only wrapper.
+- Prefer short, readable functions over clever ones, but do not chase length: a longer straight-line function that reads top to bottom beats several one-use helpers.
+
 ## Backend structure
 
 - `config/settings/{base,local,production}.py`: `local` and `production` both import `base`.

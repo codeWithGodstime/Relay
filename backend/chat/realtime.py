@@ -22,7 +22,7 @@ def user_group(user_id: int) -> str:
     return f"user.{user_id}"
 
 
-def _publish(user_ids, event: dict) -> None:
+def publish(user_ids, event: dict) -> None:
     layer = get_channel_layer()
     if layer is None:
         return
@@ -30,14 +30,14 @@ def _publish(user_ids, event: dict) -> None:
         async_to_sync(layer.group_send)(user_group(user_id), event)
 
 
-def _participant_ids(conversation: Conversation) -> list[int]:
+def participant_ids(conversation: Conversation) -> list[int]:
     return list(conversation.participants.values_list("id", flat=True))
 
 
 def notify_message(message) -> None:
     # The event carries the stored ciphertext, so the recipient can show the message without fetching the
     # whole thread again. The server already sends this ciphertext to each participant over REST.
-    _publish(
+    publish(
         _participant_ids(message.conversation),
         {
             "type": "chat.message",
@@ -52,8 +52,8 @@ def notify_message(message) -> None:
 
 
 def notify_typing(conversation: Conversation, user, active: bool) -> None:
-    _publish(
-        _participant_ids(conversation),
+    publish(
+        participant_ids(conversation),
         {
             "type": "chat.typing",
             "conversation_id": conversation.id,
@@ -65,21 +65,21 @@ def notify_typing(conversation: Conversation, user, active: bool) -> None:
 
 
 def notify_conversation(conversation: Conversation) -> None:
-    _publish(
-        _participant_ids(conversation),
+    publish(
+        participant_ids(conversation),
         {"type": "chat.conversation", "conversation_id": conversation.id},
     )
 
 
 def notify_conversation_changed(user_ids, conversation_id: int) -> None:
     """The list of conversations changed for these people (a thread was removed, or someone left it)."""
-    _publish(list(user_ids), {"type": "chat.conversation", "conversation_id": conversation_id})
+    publish(list(user_ids), {"type": "chat.conversation", "conversation_id": conversation_id})
 
 
 def notify_reaction(conversation: Conversation, message, user, reaction_id: int, ciphertext: str | None) -> None:
     # ciphertext is None (and reaction_id 0) when the reaction was removed.
-    _publish(
-        _participant_ids(conversation),
+    publish(
+        participant_ids(conversation),
         {
             "type": "chat.reaction",
             "conversation_id": conversation.id,
@@ -94,13 +94,13 @@ def notify_reaction(conversation: Conversation, message, user, reaction_id: int,
 
 def notify_keys_low(user_id: int) -> None:
     # The server is running short of one-time pre-keys for this account. The phone uploads more.
-    _publish([user_id], {"type": "chat.keys_low"})
+    publish([user_id], {"type": "chat.keys_low"})
 
 
 def notify_revoked(user_id: int) -> None:
     # Sign-in is checked only when the socket opens. Without this, a deleted or disabled account keeps
     # receiving messages on its open socket until the app restarts.
-    _publish([user_id], {"type": "chat.revoked"})
+    publish([user_id], {"type": "chat.revoked"})
 
 
 def set_typing(conversation: Conversation, user, active: bool) -> None:

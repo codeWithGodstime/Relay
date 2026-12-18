@@ -275,14 +275,14 @@ class MessageListCreateView(generics.ListCreateAPIView):
     serializer_class = MessageSerializer
     permission_classes = [IsAuthenticated]
 
-    def _conversation(self):
+    def get_conversation(self):
         return get_object_or_404(
             Conversation, pk=self.kwargs["conversation_id"], participants=self.request.user
         )
 
     def get_queryset(self):
         return (
-            Message.objects.filter(conversation=self._conversation())
+            Message.objects.filter(conversation=self.get_conversation())
             .select_related("sender")
             .prefetch_related("reactions")
         )
@@ -290,11 +290,11 @@ class MessageListCreateView(generics.ListCreateAPIView):
     def get_serializer_context(self):
         context = super().get_serializer_context()
         if self.request.method == "POST":
-            context["conversation"] = self._conversation()
+            context["conversation"] = self.get_conversation()
         return context
 
     def perform_create(self, serializer):
-        message = serializer.save(conversation=self._conversation(), sender=self.request.user)
+        message = serializer.save(conversation=self.get_conversation(), sender=self.request.user)
         notify_message(message)
 
 
@@ -308,7 +308,7 @@ class ReactionView(generics.GenericAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = ReactionWriteSerializer
 
-    def _message(self):
+    def get_conversation_and_message(self):
         conversation = get_object_or_404(
             Conversation, pk=self.kwargs["conversation_id"], participants=self.request.user
         )
@@ -316,7 +316,7 @@ class ReactionView(generics.GenericAPIView):
         return conversation, message
 
     def put(self, request, *args, **kwargs):
-        conversation, message = self._message()
+        conversation, message = self.get_conversation_and_message()
         if conversation.is_group:
             return Response(
                 {"detail": "Reactions are only available in one-to-one chats for now."},
@@ -333,7 +333,7 @@ class ReactionView(generics.GenericAPIView):
         return Response(ReactionSerializer(reaction).data, status=status.HTTP_200_OK)
 
     def delete(self, request, *args, **kwargs):
-        conversation, message = self._message()
+        conversation, message = self.get_conversation_and_message()
         deleted, _ = Reaction.objects.filter(message=message, user=request.user).delete()
         if deleted:
             notify_reaction(conversation, message, request.user, 0, None)
@@ -529,13 +529,13 @@ class TypingView(generics.GenericAPIView):
 
     permission_classes = [IsAuthenticated]
 
-    def _conversation(self):
+    def get_conversation(self):
         return get_object_or_404(
             Conversation, pk=self.kwargs["conversation_id"], participants=self.request.user
         )
 
     def get(self, request, *args, **kwargs):
-        conversation = self._conversation()
+        conversation = self.get_conversation()
         cutoff = timezone.now() - TYPING_WINDOW
         typing = (
             TypingState.objects.filter(conversation=conversation, updated_at__gte=cutoff)
@@ -547,14 +547,14 @@ class TypingView(generics.GenericAPIView):
         )
 
     def post(self, request, *args, **kwargs):
-        conversation = self._conversation()
-        state, _ = TypingState.objects.get_or_create(conversation=conversation, user=request.user)
+        conversation = self.get_conversation()
+        state, _ =TypingState.objects.get_or_create(conversation=conversation, user=request.user)
         state.save(update_fields=["updated_at"])
         notify_typing(conversation, request.user, True)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def delete(self, request, *args, **kwargs):
-        conversation = self._conversation()
+        conversation = self.get_conversation()
         TypingState.objects.filter(conversation=conversation, user=request.user).delete()
         notify_typing(conversation, request.user, False)
         return Response(status=status.HTTP_204_NO_CONTENT)

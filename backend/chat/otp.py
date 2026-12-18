@@ -25,7 +25,7 @@ TOKEN_SALT = "chat.phone-verification"
 logger = logging.getLogger(__name__)
 
 
-def _hash(phone: str, code: str) -> str:
+def hash_code(phone: str, code: str) -> str:
     return hmac.new(settings.SECRET_KEY.encode(), f"{phone}:{code}".encode(), hashlib.sha256).hexdigest()
 
 
@@ -47,7 +47,7 @@ def issue_code(phone: str) -> None:
 
     PhoneVerification.objects.filter(phone=phone, consumed=False).update(consumed=True)
     code = f"{secrets.randbelow(10**6):06d}"
-    PhoneVerification.objects.create(phone=phone, code_hash=_hash(phone, code))
+    PhoneVerification.objects.create(phone=phone, code_hash=hash_code(phone, code))
     send_code(phone, code)
 
 
@@ -73,12 +73,12 @@ def check_code(phone: str, code: str) -> bool:
     if test_code() and hmac.compare_digest(test_code(), code):
         return True
 
-    record =PhoneVerification.objects.filter(phone=phone, consumed=False).first()
+    record = PhoneVerification.objects.filter(phone=phone, consumed=False).first()
     if record is None or timezone.now() - record.created_at > CODE_TTL:
         return False
     if record.attempts >= MAX_ATTEMPTS:
         return False
-    if hmac.compare_digest(record.code_hash, _hash(phone, code)):
+    if hmac.compare_digest(record.code_hash, hash_code(phone, code)):
         record.consumed = True
         record.save(update_fields=["consumed"])
         return True
