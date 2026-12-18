@@ -17,17 +17,25 @@ android {
         versionCode = 1
         versionName = "0.1.0"
 
-        // Backend URLs. Each is read, in order, from a Gradle property (-P), then an environment variable,
-        // then the default. Nothing is hard-coded in the Kotlin code.
-        //   API:       RELAY_API_BASE_URL / -PrelayApiBaseUrl   e.g. https://<id>.ngrok-free.app/api/
-        //   WebSocket: RELAY_WS_URL       / -PrelayWsUrl        e.g. wss://<id>.ngrok-free.app/ws/chat/
-        // When the WebSocket is not set, it is derived from the API URL (https -> wss, /api/ -> /ws/chat/).
-        val apiBaseUrl = (project.findProperty("relayApiBaseUrl") as String?)
-            ?: System.getenv("RELAY_API_BASE_URL")
-            ?: "https://relay-api-t9z3.onrender.com/api/"
-        val wsUrl = (project.findProperty("relayWsUrl") as String?)
-            ?: System.getenv("RELAY_WS_URL")
-            ?: (apiBaseUrl.removeSuffix("api/").replaceFirst("http", "ws") + "ws/chat/")
+        // Backend environment. REQUIRED: the build fails unless one is chosen, with -PrelayEnv=<name>
+        // or the RELAY_ENV environment variable. There is no default and no fallback.
+        //   local   -> the Django dev server on this PC, reached from an emulator at 10.0.2.2:8000
+        //   render  -> the hosted backend on Render
+        // Example: .\gradlew.bat assembleDebug -PrelayEnv=local
+        val relayEnvName = (project.findProperty("relayEnv") as String?)?.takeIf { it.isNotBlank() }
+            ?: System.getenv("RELAY_ENV")?.takeIf { it.isNotBlank() }
+            ?: throw GradleException(
+                "RELAY_ENV is not set. Build with -PrelayEnv=local or -PrelayEnv=render (or set the RELAY_ENV variable)."
+            )
+        val relayEnvs = mapOf(
+            "local" to ("http://10.0.2.2:8000/api/" to "ws://10.0.2.2:8000/ws/chat/"),
+            "render" to ("https://relay-api-t9z3.onrender.com/api/" to "wss://relay-api-t9z3.onrender.com/ws/chat/"),
+        )
+        val (apiBaseUrl, wsUrl) = relayEnvs[relayEnvName] ?: throw GradleException(
+            "Unknown relayEnv '$relayEnvName'. Use one of: ${relayEnvs.keys.joinToString()}."
+        )
+        logger.lifecycle("Relay backend environment: $relayEnvName -> $apiBaseUrl")
+        buildConfigField("String", "RELAY_ENV", "\"$relayEnvName\"")
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
         buildConfigField("String", "WS_URL", "\"$wsUrl\"")
     }
