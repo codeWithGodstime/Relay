@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework import generics, status
@@ -15,7 +16,6 @@ from .models import (
     Device,
     Message,
     OneTimePreKey,
-    Reaction,
     SignalIdentity,
     TypingState,
 )
@@ -25,21 +25,28 @@ from .realtime import (
     notify_conversation,
     notify_conversation_changed,
     notify_keys_low,
-    notify_message,
-    notify_reaction,
     notify_typing,
+)
+from .services import (
+    DELIVERY_BATCH,
+    ServiceError,
+    ack_deliveries,
+    clear_reaction,
+    pending_for,
+    set_reaction,
+    store_message,
 )
 from .serializers import (
     ContactCreateSerializer,
     ContactSerializer,
     ContactSyncSerializer,
     ConversationSerializer,
+    DeliveryAckSerializer,
     DeviceSerializer,
     MessageSerializer,
     OneTimePreKeyUploadSerializer,
     OtpRequestSerializer,
     OtpVerifySerializer,
-    ReactionSerializer,
     ReactionWriteSerializer,
     RegisterSerializer,
     SignalIdentitySerializer,
@@ -228,7 +235,14 @@ class ConversationListView(generics.ListCreateAPIView):
     """GET lists my conversations. POST starts one with the given phone numbers."""
 
     def get_queryset(self):
-        return Conversation.objects.filter(participants=self.request.user).prefetch_related("participants")
+        # A new conversation is visible only to its creator until its first message is sent. Starting a chat
+        # from the contact screen must not show up on the other person's phone.
+        return (
+            Conversation.objects.filter(participants=self.request.user)
+            .filter(Q(has_messages=True) | Q(created_by=self.request.user))
+            .distinct()
+            .prefetch_related("participants")
+        )
 
     def get_serializer_class(self):
         return StartConversationSerializer if self.request.method == "POST" else ConversationSerializer
@@ -239,43 +253,78 @@ class ConversationListView(generics.ListCreateAPIView):
         others = [u for u in serializer.validated_data["users"] if u.pk != request.user.pk]
         users = others + [request.user]
         is_group = len(users) > 2
+        if not is_group and len(others) == 1:
+            # One chat per pair: reuse the existing one, even if it is still empty.
+            pair = {request.user.pk, others[0].pk}
+            candidates = (
+                Conversation.objects.filter(is_group=False, participants=request.user)
+                .filter(participants=others[0])
+                .prefetch_related("participants")
+            )
+            existing = next((c for c in candidates if {p.pk for p in c.participants.all()} == pair), None)
+            if existing is not None:
+                return Response(ConversationSerializer(existing).data, status=status.HTTP_200_OK)
         conversation = Conversation.objects.create(
             is_group=is_group,
             title=serializer.validated_data.get("title", ""),
             created_by=request.user,
         )
         conversation.participants.set(users)
-        notify_conversation(conversation)
+        # Only the creator's own lists change now. The others hear about it with the first message.
+        notify_conversation_changed([request.user.pk], conversation.id)
         return Response(ConversationSerializer(conversation).data, status=status.HTTP_201_CREATED)
 
 
-class MessageListCreateView(generics.ListCreateAPIView):
-    """Messages in one conversation. Only participants can read or post."""
+class MessageCreateView(generics.CreateAPIView):
+    """
+    POST sends a message in one conversation (the REST fallback for the socket's `send`). Only participants
+    can post. Messages are not listed here: each phone gets them as pending deliveries.
+    """
 
     serializer_class = MessageSerializer
     permission_classes = [IsAuthenticated]
 
-    def _conversation(self):
-        return get_object_or_404(
-            Conversation, pk=self.kwargs["conversation_id"], participants=self.request.user
+    def create(self, request, *args, **kwargs):
+        conversation = get_object_or_404(
+            Conversation, pk=self.kwargs["conversation_id"], participants=request.user
         )
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        try:
+            message = store_message(
+                request.user,
+                conversation,
+                serializer.validated_data.get("ciphertext"),
+                serializer.validated_data.get("reply_to"),
+            )
+        except ServiceError as exc:
+            return Response({"detail": exc.detail}, status=exc.status)
+        return Response(MessageSerializer(message).data, status=status.HTTP_201_CREATED)
 
-    def get_queryset(self):
-        return (
-            Message.objects.filter(conversation=self._conversation())
-            .select_related("sender")
-            .prefetch_related("reactions")
-        )
 
-    def get_serializer_context(self):
-        context = super().get_serializer_context()
-        if self.request.method == "POST":
-            context["conversation"] = self._conversation()
-        return context
+class DeliveryListView(generics.GenericAPIView):
+    """What this phone has not stored yet, oldest first: messages and reactions. Each item has a `delivery_id`."""
 
-    def perform_create(self, serializer):
-        message = serializer.save(conversation=self._conversation(), sender=self.request.user)
-        notify_message(message)
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, *args, **kwargs):
+        return Response({"deliveries": pending_for(request.user, DELIVERY_BATCH)})
+
+
+class DeliveryAckView(generics.GenericAPIView):
+    """
+    Called once this phone has stored these deliveries. The server deletes them; a message whose last
+    recipient has acked is deleted with its ciphertext. Body: `{"ids": [delivery_id, ...]}`.
+    """
+
+    permission_classes = [IsAuthenticated]
+    serializer_class = DeliveryAckSerializer
+
+    def post(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        ack_deliveries(request.user, serializer.validated_data["ids"])
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class ReactionView(generics.GenericAPIView):
@@ -288,7 +337,7 @@ class ReactionView(generics.GenericAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = ReactionWriteSerializer
 
-    def _message(self):
+    def get_conversation_and_message(self):
         conversation = get_object_or_404(
             Conversation, pk=self.kwargs["conversation_id"], participants=self.request.user
         )
@@ -296,27 +345,21 @@ class ReactionView(generics.GenericAPIView):
         return conversation, message
 
     def put(self, request, *args, **kwargs):
-        conversation, message = self._message()
-        if conversation.is_group:
-            return Response(
-                {"detail": "Reactions are only available in one-to-one chats for now."},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        conversation, message = self.get_conversation_and_message()
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        reaction, _ = Reaction.objects.update_or_create(
-            message=message,
-            user=request.user,
-            defaults={"ciphertext": serializer.validated_data["ciphertext"]},
-        )
-        notify_reaction(conversation, message, request.user, reaction.id, reaction.ciphertext)
-        return Response(ReactionSerializer(reaction).data, status=status.HTTP_200_OK)
+        try:
+            set_reaction(request.user, conversation, message, serializer.validated_data["ciphertext"])
+        except ServiceError as exc:
+            return Response({"detail": exc.detail}, status=exc.status)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
     def delete(self, request, *args, **kwargs):
-        conversation, message = self._message()
-        deleted, _ = Reaction.objects.filter(message=message, user=request.user).delete()
-        if deleted:
-            notify_reaction(conversation, message, request.user, 0, None)
+        conversation, message = self.get_conversation_and_message()
+        try:
+            clear_reaction(request.user, conversation, message)
+        except ServiceError as exc:
+            return Response({"detail": exc.detail}, status=exc.status)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
@@ -509,13 +552,13 @@ class TypingView(generics.GenericAPIView):
 
     permission_classes = [IsAuthenticated]
 
-    def _conversation(self):
+    def get_conversation(self):
         return get_object_or_404(
             Conversation, pk=self.kwargs["conversation_id"], participants=self.request.user
         )
 
     def get(self, request, *args, **kwargs):
-        conversation = self._conversation()
+        conversation = self.get_conversation()
         cutoff = timezone.now() - TYPING_WINDOW
         typing = (
             TypingState.objects.filter(conversation=conversation, updated_at__gte=cutoff)
@@ -527,14 +570,14 @@ class TypingView(generics.GenericAPIView):
         )
 
     def post(self, request, *args, **kwargs):
-        conversation = self._conversation()
-        state, _ = TypingState.objects.get_or_create(conversation=conversation, user=request.user)
+        conversation = self.get_conversation()
+        state, _ =TypingState.objects.get_or_create(conversation=conversation, user=request.user)
         state.save(update_fields=["updated_at"])
         notify_typing(conversation, request.user, True)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def delete(self, request, *args, **kwargs):
-        conversation = self._conversation()
+        conversation = self.get_conversation()
         TypingState.objects.filter(conversation=conversation, user=request.user).delete()
         notify_typing(conversation, request.user, False)
         return Response(status=status.HTTP_204_NO_CONTENT)

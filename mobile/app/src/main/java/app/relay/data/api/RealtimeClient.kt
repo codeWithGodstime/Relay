@@ -15,6 +15,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -25,13 +26,15 @@ import java.util.concurrent.atomic.AtomicLong
 /** Something that happened on the server that this phone should react to. */
 sealed class RealtimeEvent {
     /**
-     * A new message was stored in [conversationId]. It carries the ciphertext, so the screen decrypts and
-     * shows just this message. [senderId] lets the phone skip its own sends, which it already shows.
+     * A new message for this phone in [conversationId]. [deliveryId] is acked once it is stored. [ciphertext]
+     * is decrypted with [senderPhone]'s session.
      */
     data class Message(
+        val deliveryId: Long,
         val conversationId: Long,
         val messageId: Long,
         val senderId: Long = 0L,
+        val senderPhone: String = "",
         val ciphertext: String = "",
         val replyTo: Long? = null,
         val createdAt: String = "",
@@ -45,13 +48,14 @@ sealed class RealtimeEvent {
 
     /**
      * Someone reacted to, or removed a reaction from, [messageId] in [conversationId]. [ciphertext] is the emoji
-     * encrypted for this phone; it is empty when [removed].
+     * encrypted for this phone, decrypted with [userPhone]'s session; it is empty when [removed].
      */
     data class Reaction(
+        val deliveryId: Long,
         val conversationId: Long,
         val messageId: Long,
         val userId: Long,
-        val reactionId: Long,
+        val userPhone: String,
         val ciphertext: String,
         val removed: Boolean,
     ) : RealtimeEvent()
@@ -73,16 +77,17 @@ class RealtimeOffline : Exception("Not connected.")
  * Nothing here polls. The socket authenticates once, when it opens (same Basic header as REST).
  *
  * It reconnects with a growing delay (2 s up to 30 s) until [disconnect] is called. On each open it asks for
- * the messages it missed, after [lastMessageId]. A refused sign-in (4401) is not retried.
+ * every pending delivery. A refused sign-in (4401) is not retried.
+ *
+ * A message or reaction is stored by [onDelivery] before it is shown and before it is acked. If storing fails,
+ * nothing is acked and the server sends it again on the next connect.
  */
 class RealtimeClient(
     /** Full WebSocket URL, e.g. `wss://host/ws/chat/`. Comes from BuildConfig.WS_URL, set at build time. */
     private val url: String,
     private val credentials: () -> Pair<String, String>?,
-    /** Highest message id this phone has stored. Missed messages after it are sent again on connect. */
-    private val lastMessageId: () -> Long,
-    /** Called with each message id that arrives, so [lastMessageId] stays current. */
-    private val rememberMessageId: (Long) -> Unit,
+    /** Stores one delivery on this phone. Returns true when it is safely stored, so it can be acked. */
+    private val onDelivery: (RealtimeEvent) -> Boolean,
 ) {
 
     private val client = OkHttpClient.Builder()
@@ -91,7 +96,7 @@ class RealtimeClient(
         .build()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val _events = MutableSharedFlow<RealtimeEvent>(extraBufferCapacity = 64)
+    private val _events = MutableSharedFlow<RealtimeEvent>(extraBufferCapacity = 256)
     val events: SharedFlow<RealtimeEvent> = _events.asSharedFlow()
 
     @Volatile
@@ -192,11 +197,8 @@ class RealtimeClient(
         override fun onOpen(webSocket: WebSocket, response: Response) {
             connected = true
             backoffMs = MIN_BACKOFF_MS
-            // Ask for anything stored while this phone was away. The server answers with ordinary message events.
-            val after = lastMessageId()
-            if (after > 0) {
-                webSocket.send(JSONObject().put("type", "resume").put("after", after).put("id", "resume").toString())
-            }
+            // Ask for everything this phone has not stored yet. The server answers with ordinary delivery events.
+            webSocket.send(JSONObject().put("type", "resume").put("id", "resume").toString())
             _events.tryEmit(RealtimeEvent.Connected)
         }
 
@@ -212,7 +214,16 @@ class RealtimeClient(
                     pending[json.optString("id")]?.complete(json)
                 }
                 else -> parse(json)?.let { event ->
-                    if (event is RealtimeEvent.Message) rememberMessageId(event.messageId)
+                    val deliveryId = when (event) {
+                        is RealtimeEvent.Message -> event.deliveryId
+                        is RealtimeEvent.Reaction -> event.deliveryId
+                        else -> 0L
+                    }
+                    if (deliveryId > 0L) {
+                        // Stored before anything shows it. If storing fails, nothing is acked and the server resends it.
+                        if (!runCatching { onDelivery(event) }.getOrDefault(false)) return
+                        webSocket.send(JSONObject().put("type", "ack").put("ids", JSONArray().put(deliveryId)).toString())
+                    }
                     _events.tryEmit(event)
                 }
             }
@@ -244,9 +255,11 @@ class RealtimeClient(
     private fun parse(json: JSONObject): RealtimeEvent? = try {
         when (json.getString("type")) {
             "message" -> RealtimeEvent.Message(
+                deliveryId = json.getLong("delivery_id"),
                 conversationId = json.getLong("conversation_id"),
                 messageId = json.getLong("message_id"),
                 senderId = json.getLong("sender_id"),
+                senderPhone = json.getString("sender_phone"),
                 ciphertext = json.getString("ciphertext"),
                 replyTo = if (json.isNull("reply_to")) null else json.getLong("reply_to"),
                 createdAt = json.getString("created_at"),
@@ -259,10 +272,11 @@ class RealtimeClient(
             )
             "conversation" -> RealtimeEvent.Conversation(json.getLong("conversation_id"))
             "reaction" -> RealtimeEvent.Reaction(
+                deliveryId = json.getLong("delivery_id"),
                 conversationId = json.getLong("conversation_id"),
                 messageId = json.getLong("message_id"),
                 userId = json.getLong("user_id"),
-                reactionId = json.optLong("reaction_id", 0L),
+                userPhone = json.getString("user_phone"),
                 ciphertext = json.optString("ciphertext", ""),
                 removed = json.optBoolean("removed", false),
             )

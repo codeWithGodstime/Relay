@@ -9,7 +9,7 @@ from .keys import (
     SIGNATURE_LEN,
     decode_b64,
 )
-from .models import Contact, Conversation, Device, Message, Reaction
+from .models import Contact, Conversation, Device, Message
 from .otp import phone_from_token
 from .phone import normalize_ng_phone
 
@@ -136,16 +136,11 @@ class ContactSyncSerializer(serializers.Serializer):
 
 class ConversationSerializer(serializers.ModelSerializer):
     participants = UserSerializer(many=True, read_only=True)
-    last_message = serializers.SerializerMethodField()
 
     class Meta:
         model = Conversation
-        fields = ["id", "is_group", "title", "participants", "created_at", "last_message"]
+        fields = ["id", "is_group", "title", "participants", "created_at"]
         read_only_fields = ["id", "created_at"]
-
-    def get_last_message(self, conversation):
-        last = conversation.messages.select_related("sender").order_by("-id").first()
-        return MessageSerializer(last).data if last is not None else None
 
 
 class StartConversationSerializer(serializers.Serializer):
@@ -171,13 +166,10 @@ class StartConversationSerializer(serializers.Serializer):
         return attrs
 
 
-class ReactionSerializer(serializers.ModelSerializer):
-    user_id = serializers.IntegerField(read_only=True)
+class DeliveryAckSerializer(serializers.Serializer):
+    """Ids of deliveries this phone has stored."""
 
-    class Meta:
-        model = Reaction
-        fields = ["id", "user_id", "ciphertext", "created_at"]
-        read_only_fields = fields
+    ids = serializers.ListField(child=serializers.IntegerField(), max_length=500, allow_empty=False)
 
 
 class ReactionWriteSerializer(serializers.Serializer):
@@ -188,21 +180,12 @@ class ReactionWriteSerializer(serializers.Serializer):
 
 class MessageSerializer(serializers.ModelSerializer):
     sender = UserSerializer(read_only=True)
-    reply_to = serializers.PrimaryKeyRelatedField(
-        queryset=Message.objects.all(), required=False, allow_null=True
-    )
-    reactions = ReactionSerializer(many=True, read_only=True)
+    reply_to = serializers.IntegerField(required=False, allow_null=True, min_value=1)
 
     class Meta:
         model = Message
-        fields = ["id", "conversation", "sender", "ciphertext", "reply_to", "reactions", "created_at"]
-        read_only_fields = ["id", "conversation", "sender", "reactions", "created_at"]
-
-    def validate_reply_to(self, value):
-        conversation = self.context["conversation"]
-        if value is not None and value.conversation_id != conversation.id:
-            raise serializers.ValidationError("Reply target is in another conversation.")
-        return value
+        fields = ["id", "conversation", "sender", "ciphertext", "reply_to", "created_at"]
+        read_only_fields = ["id", "conversation", "sender", "created_at"]
 
 
 class Base64KeyField(serializers.CharField):

@@ -23,7 +23,7 @@ urlpatterns = [
     ),
     path(
         "conversations/<int:conversation_id>/messages/",
-        views.MessageListCreateView.as_view(),
+        views.MessageCreateView.as_view(),
         name="messages",
     ),
     path(
@@ -31,4 +31,6 @@ urlpatterns = [
         views.ReactionView.as_view(),
         name="reaction",
     ),
+    path("deliveries/", views.DeliveryListView.as_view(), name="deliveries"),
+    path("deliveries/ack/", views.DeliveryAckView.as_view(), name="deliveries-ack"),
 ]

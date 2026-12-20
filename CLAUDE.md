@@ -22,6 +22,22 @@ Backend (run from `backend/`, Windows venv at `.venv`):
 - Check: `.venv\Scripts\python manage.py check`
 - Production settings need `DJANGO_SECRET_KEY` and `DJANGO_ALLOWED_HOSTS`, and select with `DJANGO_SETTINGS_MODULE=config.settings.production`.
 
+## Mobile backend environment (strict)
+
+- The Android build **requires** an environment: `-PrelayEnv=local` or `-PrelayEnv=render` (or the `RELAY_ENV` variable). `mobile/app/build.gradle.kts` fails the build when it is missing or unknown. There is **no default and no fallback**.
+- Environments are defined only in `relayEnvs` in `mobile/app/build.gradle.kts`. Add new ones there and nowhere else.
+- `local` = backend on this PC at port 8000, reached from an emulator at `10.0.2.2:8000`. Start the backend first (`runserver` on `0.0.0.0:8000`).
+- Before building, installing or launching the app, check that the backend answers on port 8000. If the env is missing or the backend is down, stop and report. Do not install or launch the app.
+- The app's build env is baked into the APK. After switching env, rebuild and reinstall the APK on each phone.
+
+## Code style (Python)
+
+- **No private functions.** Do not prefix functions or methods with `_`. Do not add new ones either.
+- **Inline single-use code.** If a helper is called from only one place, put its code at that call site. Do not split a block into a function just to name it.
+- **Extract only reusable code.** Keep a helper as a normal (non-underscore) function only when several places call it. Two call sites in the same file count as reuse.
+- **Thread boundary exception.** The one place a sync callable is needed is `database_sync_to_async(...)` in async code (for example `ChatConsumer.write_to_db`). Keep that as the only wrapper.
+- Prefer short, readable functions over clever ones, but do not chase length: a longer straight-line function that reads top to bottom beats several one-use helpers.
+
 ## Backend structure
 
 - `config/settings/{base,local,production}.py`: `local` and `production` both import `base`.

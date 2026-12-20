@@ -12,24 +12,21 @@ from django.contrib.auth import authenticate
 from django.contrib.auth.models import AnonymousUser
 
 
-@database_sync_to_async
-def _user_for(header: bytes):
-    try:
-        scheme, _, token = header.decode("latin-1").partition(" ")
-        if scheme.lower() != "basic":
-            return AnonymousUser()
-        username, _, password = base64.b64decode(token, validate=True).decode("utf-8").partition(":")
-    except (binascii.Error, UnicodeDecodeError, ValueError):
-        return AnonymousUser()
-    user = authenticate(username=username, password=password)
-    return user or AnonymousUser()
-
-
 class BasicAuthMiddleware:
     def __init__(self, inner):
         self.inner = inner
 
     async def __call__(self, scope, receive, send):
-        header = dict(scope.get("headers", [])).get(b"authorization", b"")
-        scope = dict(scope, user=await _user_for(header) if header else AnonymousUser())
+        user = AnonymousUser()
+        header = dict(scope.get("headers", [])).get(b"authorization", b"").decode("latin-1")
+        scheme, _, token = header.partition(" ")
+        if scheme.lower() == "basic":
+            try:
+                username, _, password = base64.b64decode(token, validate=True).decode("utf-8").partition(":")
+            except (binascii.Error, UnicodeDecodeError, ValueError):
+                username = None
+            if username is not None:
+                # authenticate() reads the database, so it runs in a worker thread.
+                user = await database_sync_to_async(authenticate)(username=username, password=password) or user
+        scope = dict(scope, user=user)
         return await self.inner(scope, receive, send)
