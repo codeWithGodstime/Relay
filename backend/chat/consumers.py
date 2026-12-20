@@ -1,15 +1,21 @@
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 
-from .models import Conversation, Message, Reaction
+from .models import Conversation, Message
 from .realtime import notify_typing, set_typing, user_group
-from .serializers import MessageSerializer, ReactionSerializer
-from .services import ServiceError, clear_reaction, set_reaction, store_message
+from .serializers import MessageSerializer
+from .services import (
+    DELIVERY_BATCH,
+    ServiceError,
+    ack_deliveries,
+    clear_reaction,
+    pending_for,
+    set_reaction,
+    store_message,
+)
 
 # Close code for "not signed in". Sent before accept, so the handshake is refused.
 UNAUTHORIZED = 4401
-# Most messages sent back in one catch-up.
-RESUME_LIMIT = 200
 
 
 class ChatConsumer(AsyncJsonWebsocketConsumer):
@@ -18,12 +24,14 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
 
     Phone -> server requests, each with an "id" the server answers with "ack" or "error":
       send     {conversation_id, ciphertext, reply_to?}      -> ack with the saved message
-      react    {conversation_id, message_id, ciphertext}      -> ack with the saved reaction
+      react    {conversation_id, message_id, ciphertext}      -> ack
       unreact  {conversation_id, message_id}                  -> ack
-      resume   {after}  messages with a larger id, oldest first, then ack with the last id
+      resume   {}  every pending delivery, oldest first, then ack with the count
+      ack      {ids}  deliveries this phone has stored; the server deletes them -> ack
     Phone -> server, no answer: {"type": "typing", ...} and {"type": "ping"}.
 
-    Server -> phone events: message, reaction, typing, conversation, keys_low, and revoked (then closed).
+    Server -> phone events: message, reaction (each with a delivery_id to ack), typing, conversation,
+    keys_low, and revoked (then closed).
     """
 
     async def connect(self):
@@ -61,24 +69,22 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             await database_sync_to_async(notify_typing)(conversation, self.user, active)
             return
 
-        if kind not in ("send", "react", "unreact", "resume"):
+        if kind not in ("send", "react", "unreact", "resume", "ack"):
             await self.send_json({"type": "error", "detail": "Unknown event."})
             return
 
         try:
             if kind == "resume":
-                after = content.get("after", 0)
-                if not isinstance(after, int) or after < 0:
-                    raise ValueError("after")
-                missed = await database_sync_to_async(list)(
-                    Message.objects.filter(conversation__participants=self.user, id__gt=after)
-                    .select_related("sender")
-                    .order_by("id")[:RESUME_LIMIT]
-                )
-                for message in missed:
-                    await self.send_json(message_event(message))
-                last_id = missed[-1].id if missed else after
-                await self.send_json({"type": "ack", "id": request_id, "last_id": last_id, "count": len(missed)})
+                pending = await database_sync_to_async(pending_for)(self.user, DELIVERY_BATCH)
+                for item in pending:
+                    await self.send_json(item)
+                await self.send_json({"type": "ack", "id": request_id, "count": len(pending)})
+            elif kind == "ack":
+                ids = content.get("ids")
+                if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids) or len(ids) > 500:
+                    raise ValueError("ids")
+                await database_sync_to_async(ack_deliveries)(self.user, ids)
+                await self.send_json({"type": "ack", "id": request_id})
             else:
                 body = await database_sync_to_async(self.write_to_db)(kind, content)
                 await self.send_json({"type": "ack", "id": request_id, **body})
@@ -100,9 +106,9 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             raise ValueError("message_id")
         message = Message.objects.get(pk=message_id, conversation=conversation)
         if kind == "react":
-            reaction = set_reaction(self.user, conversation, message, content.get("ciphertext"))
-            return {"reaction": ReactionSerializer(reaction).data}
-        clear_reaction(self.user, conversation, message)
+            set_reaction(self.user, conversation, message, content.get("ciphertext"))
+        else:
+            clear_reaction(self.user, conversation, message)
         return {}
 
     def get_conversation(self, conversation_id) -> Conversation:
@@ -113,7 +119,7 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
     # ---- Events pushed by realtime.py. Method names are the event "type" with dots as underscores ----
 
     async def chat_message(self, event):
-        await self.send_json(message_event(event))
+        await self.send_json({**event, "type": "message"})
 
     async def chat_typing(self, event):
         if event["user_id"] == self.user.pk:
@@ -132,17 +138,7 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
         await self.send_json({"type": "conversation", "conversation_id": event["conversation_id"]})
 
     async def chat_reaction(self, event):
-        await self.send_json(
-            {
-                "type": "reaction",
-                "conversation_id": event["conversation_id"],
-                "message_id": event["message_id"],
-                "user_id": event["user_id"],
-                "reaction_id": event["reaction_id"],
-                "ciphertext": event["ciphertext"],
-                "removed": event["removed"],
-            }
-        )
+        await self.send_json({**event, "type": "reaction"})
 
     async def chat_keys_low(self, event):
         await self.send_json({"type": "keys_low"})
@@ -150,19 +146,3 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
     async def chat_revoked(self, event):
         # The account was deleted or disabled after this socket opened. Close it with the same code as a refused handshake.
         await self.close(code=UNAUTHORIZED)
-
-
-def message_event(message):
-    """The `message` event for a stored message. Accepts a Message or the event dict from realtime.py."""
-    if isinstance(message, dict):
-        fields = ("conversation_id", "message_id", "sender_id", "ciphertext", "reply_to", "created_at")
-        return {"type": "message", **{k: message[k] for k in fields}}
-    return {
-        "type": "message",
-        "conversation_id": message.conversation_id,
-        "message_id": message.id,
-        "sender_id": message.sender_id,
-        "ciphertext": message.ciphertext,
-        "reply_to": message.reply_to_id,
-        "created_at": message.created_at.isoformat(),
-    }

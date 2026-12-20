@@ -51,13 +51,6 @@ data class MessagePreview(
     fun withMyReaction(emoji: String?): MessagePreview =
         copy(myReaction = emoji, reactions = chipsOf(othersReactions, emoji))
 
-    /** This message with another person's reaction set to [emoji], or removed when null. */
-    fun withReactionFrom(userId: Long, emoji: String?): MessagePreview {
-        val map = othersReactions.toMutableMap()
-        if (emoji == null) map.remove(userId) else map[userId] = emoji
-        return copy(othersReactions = map, reactions = chipsOf(map, myReaction))
-    }
-
     companion object {
         /** Each emoji once, with how many people picked it, and whether it is this phone's own. */
         fun chipsOf(others: Map<Long, String>, mine: String?): List<ReactionChip> {

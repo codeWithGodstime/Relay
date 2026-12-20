@@ -301,11 +301,11 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                     if (chat == null) {
                         reloadKey++ // a thread this list does not have yet: load the list once
                     } else {
-                        // Our own sends already show their text (see onSent). Others are decrypted here, once.
-                        val text = if (event.senderId == repo.myUserId) null
-                        else background { repo.receive(event, chat.phone) }.getOrNull()?.text
-                        val updated = chat.copy(preview = text ?: chat.preview, time = repo.previewTime(event.createdAt))
-                        chats = listOf(updated) + chats.filterNot { it.conversationId == chat.conversationId }
+                        // The socket has already stored the message (see RelayRepository.storeDelivery). Preview the newest stored one.
+                        background { repo.latestPreview(chat.conversationId) }.getOrNull()?.let { latest ->
+                            val updated = chat.copy(preview = latest.text, time = latest.time)
+                            chats = listOf(updated) + chats.filterNot { it.conversationId == chat.conversationId }
+                        }
                     }
                 }
                 is RealtimeEvent.Conversation -> reloadKey++
@@ -454,7 +454,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                     onBack = { openChat = null },
                     onSent = { text ->
                         // Show our own latest text in the chats list at once. Nothing is fetched.
-                        val now = repo.previewTime(java.time.Instant.now().toString())
+                        val now = repo.previewTime(System.currentTimeMillis())
                         chats = chats.map { if (it.conversationId == chat.conversationId) it.copy(preview = text, time = now) else it }
                     },
                 )
@@ -523,9 +523,9 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         security = background { repo.securityInfo(chat.phone) }.getOrNull()
     }
 
-    // The whole thread is loaded once, when the chat opens. After that the socket delivers every change.
+    // The thread is read from this phone's store. The socket stores every change first, then the screen re-reads.
     suspend fun refresh() {
-        background { repo.loadMessages(chat.conversationId, chat.phone) }
+        background { repo.loadMessages(chat.conversationId) }
             .onSuccess { server ->
                 // Keep unsent or failed local messages at the end.
                 val local = items.filter { it.id < 0 }
@@ -534,20 +534,6 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
             }
             .onFailure { state = ConversationState.Offline }
         reloadSecurity()
-    }
-
-    /**
-     * A message from the other person arrived over the socket. Decrypts just that one and appends it. Only if
-     * it cannot be read here does the screen fetch the whole thread.
-     */
-    suspend fun receive(event: RealtimeEvent.Message) {
-        val message = background { repo.receive(event, chat.phone) }.getOrNull()
-        if (message == null) {
-            refresh()
-            return
-        }
-        if (items.none { it.id == message.id }) items = items + message
-        state = ConversationState.Populated
     }
 
     // Sets this phone's reaction on a message. Tapping the emoji already set removes it. The change shows at
@@ -585,22 +571,12 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
 
     LaunchedEffect(chat.conversationId) { refresh() }
 
-    // Live events for this chat: new messages are added, reactions and typing update in place.
+    // Live events for this chat. The socket has stored each one before it gets here, so the screen just re-reads.
     LaunchedEffect(chat.conversationId) {
         repo.realtime.events.collect { event ->
             when (event) {
-                is RealtimeEvent.Message -> if (event.conversationId == chat.conversationId) {
-                    // This phone's own sends are already on screen from the server's answer, so skip the echo.
-                    if (event.senderId != repo.myUserId) receive(event)
-                }
-                is RealtimeEvent.Reaction -> if (event.conversationId == chat.conversationId && event.userId != repo.myUserId) {
-                    // This phone's own reactions are already on screen. Only the other person's change is applied.
-                    val emoji = if (event.removed) null
-                    else background { repo.receiveReaction(event, chat.phone) }.getOrNull()
-                    if (event.removed || emoji != null) {
-                        items = items.map { if (it.id == event.messageId) it.withReactionFrom(event.userId, emoji) else it }
-                    }
-                }
+                is RealtimeEvent.Message -> if (event.conversationId == chat.conversationId) refresh()
+                is RealtimeEvent.Reaction -> if (event.conversationId == chat.conversationId) refresh()
                 is RealtimeEvent.Typing -> if (event.conversationId == chat.conversationId) {
                     if (event.active) typingUntil[event.name] = System.currentTimeMillis() + TYPING_TTL_MS
                     else typingUntil.remove(event.name)

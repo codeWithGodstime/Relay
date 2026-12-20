@@ -35,20 +35,23 @@ def participant_ids(conversation: Conversation) -> list[int]:
 
 
 def notify_message(message) -> None:
-    # The event carries the stored ciphertext, so the recipient can show the message without fetching the
-    # whole thread again. The server already sends this ciphertext to each participant over REST.
-    publish(
-        participant_ids(message.conversation),
-        {
-            "type": "chat.message",
-            "conversation_id": message.conversation_id,
-            "message_id": message.id,
-            "sender_id": message.sender_id,
-            "ciphertext": message.ciphertext,
-            "reply_to": message.reply_to_id,
-            "created_at": message.created_at.isoformat(),
-        },
-    )
+    # One event per recipient, carrying that recipient's delivery id. The phone acks the id once it has stored
+    # the message; the sender stores its own copy at send time, so the sender gets no event.
+    for delivery in message.deliveries.all():
+        publish(
+            [delivery.recipient_id],
+            {
+                "type": "chat.message",
+                "delivery_id": delivery.id,
+                "conversation_id": message.conversation_id,
+                "message_id": message.id,
+                "sender_id": message.sender_id,
+                "sender_phone": message.sender.username,
+                "ciphertext": message.ciphertext,
+                "reply_to": message.reply_to,
+                "created_at": message.created_at.isoformat(),
+            },
+        )
 
 
 def notify_typing(conversation: Conversation, user, active: bool) -> None:
@@ -76,18 +79,19 @@ def notify_conversation_changed(user_ids, conversation_id: int) -> None:
     publish(list(user_ids), {"type": "chat.conversation", "conversation_id": conversation_id})
 
 
-def notify_reaction(conversation: Conversation, message, user, reaction_id: int, ciphertext: str | None) -> None:
-    # ciphertext is None (and reaction_id 0) when the reaction was removed.
+def notify_reaction(delivery, removed: bool) -> None:
+    # Only the other person in a one-to-one chat hears about a reaction. The sender keeps its own copy.
     publish(
-        participant_ids(conversation),
+        [delivery.recipient_id],
         {
             "type": "chat.reaction",
-            "conversation_id": conversation.id,
-            "message_id": message.id,
-            "user_id": user.pk,
-            "reaction_id": reaction_id,
-            "ciphertext": ciphertext or "",
-            "removed": ciphertext is None,
+            "delivery_id": delivery.id,
+            "conversation_id": delivery.conversation_id,
+            "message_id": delivery.message_id,
+            "user_id": delivery.user_id,
+            "user_phone": delivery.user.username,
+            "ciphertext": delivery.ciphertext,
+            "removed": removed,
         },
     )
 

@@ -15,6 +15,8 @@ class Conversation(models.Model):
         on_delete=models.SET_NULL,
         related_name="created_conversations",
     )
+    # True once the first message is stored. A new empty chat is visible only to its creator until then.
+    has_messages = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -59,16 +61,15 @@ class Contact(models.Model):
 
 class Message(models.Model):
     """
-    The server stores only libsignal ciphertext (base64 envelope) and never
-    reads it. `reply_to` links a reply to the message it answers.
+    The server stores only libsignal ciphertext (base64 envelope) and never reads it. The row lives only
+    until every recipient has acked it (see MessageDelivery); then it is deleted. `reply_to` is a plain id,
+    so deleting the message a reply answers does not change the reply.
     """
 
     conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="messages")
     sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="messages")
     ciphertext = models.TextField()
-    reply_to = models.ForeignKey(
-        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="replies"
-    )
+    reply_to = models.BigIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -76,22 +77,35 @@ class Message(models.Model):
         indexes = [models.Index(fields=["conversation", "created_at"])]
 
 
-class Reaction(models.Model):
-    """
-    One reaction per person per message, in a 1:1 chat. `ciphertext` is the emoji, encrypted with the
-    same libsignal session as the message, so the server never learns which emoji was used. Changing a
-    reaction replaces the row; removing it deletes the row.
-    """
+class MessageDelivery(models.Model):
+    """One recipient who has not acked this message yet. Acked rows are deleted; a message with none left is deleted."""
 
-    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="reactions")
-    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reactions")
-    ciphertext = models.TextField()
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
+    message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="deliveries")
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="message_deliveries")
 
     class Meta:
-        ordering = ["created_at", "id"]
-        constraints = [models.UniqueConstraint(fields=["message", "user"], name="unique_reaction_per_user")]
+        ordering = ["id"]
+        constraints = [models.UniqueConstraint(fields=["message", "recipient"], name="unique_delivery_per_recipient")]
+
+
+class ReactionDelivery(models.Model):
+    """
+    One reaction change owed to the other person in a 1:1 chat, not yet acked. `ciphertext` is the emoji,
+    encrypted with the same libsignal session as the message; empty when the reaction was removed.
+    `message_id` is a plain id, so a reaction does not vanish with its message.
+    """
+
+    recipient = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reaction_deliveries"
+    )
+    message_id = models.BigIntegerField()
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="+")
+    ciphertext = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
 
 
 class PhoneVerification(models.Model):
