@@ -49,6 +49,8 @@ data class MessagePreview(
     val othersReactions: Map<Long, String> = emptyMap(),
     /** Not a message: a note that the contact's security code changed. */
     val keyChangeNote: Boolean = false,
+    /** The note is about this phone's own account (it moved to a new phone), not about the contact. */
+    val keyChangeSelf: Boolean = false,
 ) {
     /** Identity of the row on screen. It does not change when the server numbers a message. */
     val key: Long get() = localId ?: id

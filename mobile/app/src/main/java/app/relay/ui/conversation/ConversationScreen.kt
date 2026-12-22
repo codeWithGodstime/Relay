@@ -144,7 +144,7 @@ private sealed interface ThreadRow {
         override val key = "encrypted"
     }
 
-    class KeyChanged(messageKey: Long) : ThreadRow {
+    class KeyChanged(messageKey: Long, val self: Boolean) : ThreadRow {
         override val key = "key-changed-$messageKey"
     }
 
@@ -333,7 +333,8 @@ fun ConversationScreen(
                                 when (row) {
                                     ThreadRow.Encrypted -> ThreadNote(encryptedText(contactName), onOpenSecurity)
                                     is ThreadRow.KeyChanged -> ThreadNote(
-                                        "$contactName's security code changed, usually because of a new phone. Tap to check it.",
+                                        if (row.self) "Your security code changed, usually because of a new phone. $contactName was told."
+                                        else "$contactName's security code changed, usually because of a new phone. Tap to check it.",
                                         onOpenSecurity,
                                     )
                                     is ThreadRow.Day -> DateSeparator(row.label)
@@ -424,7 +425,7 @@ private fun buildRows(messages: List<MessagePreview>, typing: Boolean, encrypted
             !previous.keyChangeNote && day == previousDay
         val groupedWithNext = next != null && next.outgoing == message.outgoing &&
             !next.keyChangeNote && dayOf(next.sentAt) == day
-        rows += if (message.keyChangeNote) ThreadRow.KeyChanged(message.key) else ThreadRow.Bubble(message, first = !groupedWithPrevious, last = !groupedWithNext)
+        rows += if (message.keyChangeNote) ThreadRow.KeyChanged(message.key, message.keyChangeSelf) else ThreadRow.Bubble(message, first = !groupedWithPrevious, last = !groupedWithNext)
     }
     if (typing) rows += ThreadRow.Typing
     return rows

@@ -157,6 +157,9 @@ changes when either key changes.
 - **Key changed, contact not verified.** The new key is used at once and the chat shows a "security code changed" note.
 - **Key changed, contact verified.** The new key is kept as *pending*. Their messages can be read, but sending is
   refused until the user accepts the new code on the security screen. Accepting clears the verified mark.
+- **Thread note.** When a key changes, the server stores a `key_changed` event in each one-to-one thread that has messages.
+  It has no ciphertext. Both people get it as a delivery, so both phones show the note. The changed account's phone
+  says "Your security code changed"; the contact's phone says "<name>'s security code changed".
 - **Server.** The server never sees the code or the keys used to make it. Comparing codes is done outside Relay.
 
 ## 6d. Moving to a new phone

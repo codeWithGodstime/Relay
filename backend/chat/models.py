@@ -69,6 +69,9 @@ class Message(models.Model):
     conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="messages")
     sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="messages")
     ciphertext = models.TextField()
+    # "message" is a text from a person. "key_changed" is an event with no ciphertext: a participant's identity key
+    # changed. Both people get it in the thread.
+    kind = models.CharField(max_length=16, default="message")
     reply_to = models.BigIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 

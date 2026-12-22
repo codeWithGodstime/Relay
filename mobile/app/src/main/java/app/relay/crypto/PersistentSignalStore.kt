@@ -31,7 +31,6 @@ import java.util.UUID
  *  - `session/<name>:<device>`: a Double Ratchet session with one peer device.
  *  - `peer/<name>:<device>`: the identity key we trust for that peer (trust on first use).
  *  - `pending/<name>:<device>`: a different key a verified peer presented. Waits for the user to accept it.
- *  - `changed/<name>:<device>`: set when a peer's key was replaced, until the chat has shown a note about it.
  *  - `verified/<name>:<device>`: a copy of the key the user checked in person (safety number).
  *  - `kyber_used/<kyberId>/<signedId>/<base key>`: a Kyber use marker, to refuse a reused base key.
  *  - `next_prekey_id`: counter for new one-time pre-key ids.
@@ -106,7 +105,6 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
         val existing = prefs.getString(key, null)
         val replaced = existing != null && existing != encoded
         val editor = prefs.edit().putString(key, encoded).remove(PENDING_PREFIX + address.key())
-        if (replaced) editor.putBoolean(CHANGED_PREFIX + address.key(), true)
         editor.apply()
         return if (replaced) {
             IdentityKeyStore.IdentityChange.REPLACED_EXISTING
@@ -131,15 +129,6 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
         if (verified == encoded) return true
         prefs.edit().putString(PENDING_PREFIX + address.key(), encoded).apply()
         return direction == IdentityKeyStore.Direction.RECEIVING
-    }
-
-    /** True once after a peer's key was replaced, so the chat shows one note for each change. */
-    @Synchronized
-    fun takeKeyChange(phone: String): Boolean {
-        val key = CHANGED_PREFIX + peerKey(phone)
-        if (!prefs.contains(key)) return false
-        prefs.edit().remove(key).apply()
-        return true
     }
 
     /** The new key a peer presented that we have not accepted yet, or null. */
@@ -352,7 +341,6 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
         const val SESSION_PREFIX = "session/"
         const val PEER_PREFIX = "peer/"
         const val PENDING_PREFIX = "pending/"
-        const val CHANGED_PREFIX = "changed/"
         const val VERIFIED_PREFIX = "verified/"
         const val DEFAULT_DEVICE_ID = 1
     }

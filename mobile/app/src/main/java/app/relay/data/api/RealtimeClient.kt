@@ -40,6 +40,8 @@ sealed class RealtimeEvent {
         val ciphertext: String = "",
         val replyTo: Long? = null,
         val createdAt: String = "",
+        /** "message", or "key_changed": a participant's identity key changed. Its ciphertext is empty. */
+        val kind: String = "message",
     ) : RealtimeEvent()
 
     /** [name] started (active) or stopped typing in [conversationId]. */
@@ -361,6 +363,7 @@ class RealtimeClient(
                 ciphertext = json.getString("ciphertext"),
                 replyTo = if (json.isNull("reply_to")) null else json.getLong("reply_to"),
                 createdAt = json.getString("created_at"),
+                kind = json.optString("kind", "message"),
             )
             "typing" -> RealtimeEvent.Typing(
                 json.getLong("conversation_id"),

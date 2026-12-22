@@ -34,6 +34,7 @@ from .realtime import (
 from .services import (
     DELIVERY_BATCH,
     ServiceError,
+    record_key_change,
     ack_deliveries,
     clear_reaction,
     pending_for,
@@ -77,6 +78,7 @@ class RegisterView(generics.CreateAPIView):
         user = serializer.save()
         if old is not None:
             notify_revoked(user.pk)  # closes the old phone's socket
+            record_key_change(user)  # both people see the change in their threads
             notify_identity_changed(user)  # contacts drop the session built on the old keys
         # The app signs in right after this, so skip the slow hash on its first request.
         remember_password(user, serializer.validated_data["password"])
@@ -417,6 +419,8 @@ class SignalIdentityView(generics.GenericAPIView):
             OneTimePreKey.objects.filter(user=request.user).delete()
         # A new key: contacts drop the session built on the old one and send again what was waiting for keys.
         if previous != data["identity_key"]:
+            if previous is not None:
+                record_key_change(request.user)  # a registration already recorded a move to a new phone
             notify_identity_changed(request.user)
         # Senders asked to encrypt a message again could not do it without this key. Ask them now.
         waiting = MessageDelivery.objects.filter(recipient=request.user, needs_resend=True)

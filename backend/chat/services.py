@@ -22,6 +22,9 @@ SENT_REMEMBER_SECONDS = 24 * 60 * 60
 # How many times a phone may ask for one message to be encrypted again before it gives up on it.
 MAX_RESENDS = 2
 
+# Message.kind of the event recorded when an account's identity key changes.
+KEY_CHANGED = "key_changed"
+
 
 class ServiceError(Exception):
     """A request that cannot be done. `status` is the HTTP-style code the caller should report."""
@@ -99,6 +102,21 @@ def send_message(user, conversation: Conversation, ciphertext, reply_to_id, clie
     return data
 
 
+def record_key_change(user) -> None:
+    """
+    Puts a "key changed" event in each one-to-one thread with this account that has messages. It carries no
+    ciphertext: it only says the key changed, which the server already knows. Every participant gets it as a
+    delivery, the changed account included, so both people see it in the thread.
+    """
+    for conversation in Conversation.objects.filter(participants=user, is_group=False, has_messages=True):
+        with transaction.atomic():
+            message = Message.objects.create(conversation=conversation, sender=user, ciphertext="", kind=KEY_CHANGED)
+            MessageDelivery.objects.bulk_create(
+                [MessageDelivery(message=message, recipient=person) for person in conversation.participants.all()]
+            )
+        notify_message(message)
+
+
 def ensure_reactable(conversation: Conversation) -> None:
     if conversation.is_group:
         raise ServiceError("Reactions are only available in one-to-one chats for now.")
@@ -169,6 +187,7 @@ def pending_for(user, limit: int | None) -> list[dict]:
                 "sender_id": d.message.sender_id,
                 "sender_phone": d.message.sender.username,
                 "ciphertext": d.message.ciphertext,
+                "kind": d.message.kind,
                 "reply_to": d.message.reply_to,
                 "created_at": d.message.created_at.isoformat(),
             },

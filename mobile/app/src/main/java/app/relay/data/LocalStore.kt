@@ -20,6 +20,9 @@ object MessageState {
 /** The sender id of a note the app itself adds to a thread: the contact's security code changed. */
 const val NOTE_SENDER = 0L
 
+/** The sender id of the note for this phone's own key change (its account moved to a new phone). */
+const val NOTE_SELF_SENDER = -1L
+
 /**
  * A message this phone has stored, already decrypted. [text] is a placeholder when it could not be read.
  * [localId] is set only on messages this phone sent: it is the id the message had before the server numbered it,
@@ -163,7 +166,8 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
     /** The newest message of a conversation (notes are skipped), or null when it has none here. */
     fun latestMessage(conversationId: Long): StoredMessage? = readableDatabase
         .query(
-            "messages", null, "conversation_id = ? AND sender_id <> $NOTE_SENDER", arrayOf(conversationId.toString()),
+            "messages", null, "conversation_id = ? AND sender_id NOT IN ($NOTE_SENDER, $NOTE_SELF_SENDER)",
+            arrayOf(conversationId.toString()),
             null, null, "created_at_ms DESC, abs(id) DESC", "1",
         )
         .use { cursor -> if (cursor.moveToFirst()) cursor.toMessage() else null }

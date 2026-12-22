@@ -62,6 +62,7 @@ def notify_message(message) -> None:
                 "sender_id": message.sender_id,
                 "sender_phone": message.sender.username,
                 "ciphertext": message.ciphertext,
+                "kind": message.kind,
                 "reply_to": message.reply_to,
                 "created_at": message.created_at.isoformat(),
             },

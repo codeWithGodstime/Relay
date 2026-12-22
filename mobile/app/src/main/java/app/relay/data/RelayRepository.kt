@@ -398,7 +398,7 @@ class RelayRepository(context: Context) {
         val peerPhone = row.peerPhone.orEmpty()
         if (peerPhone.isEmpty()) throw E2eeException("Group chats are not end-to-end encrypted yet.")
         val clientId = row.id.toString()
-        return sendEncrypted(row.conversationId, peerPhone, row.text) { message ->
+        return sendEncrypted(peerPhone, row.text) { message ->
             val fields = JSONObject()
                 .put("conversation_id", row.conversationId)
                 .put("ciphertext", message.ciphertext)
@@ -418,7 +418,7 @@ class RelayRepository(context: Context) {
      * Encrypts [text] for [peerPhone] and hands it to [send]. The server answers 409 when the contact has moved to a
      * new phone; then their new key is fetched and the text is encrypted and sent once more.
      */
-    private fun <T> sendEncrypted(conversationId: Long, peerPhone: String, text: String, send: (Encrypted) -> T): T {
+    private fun <T> sendEncrypted(peerPhone: String, text: String, send: (Encrypted) -> T): T {
         val result = try {
             send(e2ee.encrypt(peerPhone, text))
         } catch (e: ApiException) {
@@ -426,24 +426,7 @@ class RelayRepository(context: Context) {
             e2ee.rebuildSession(peerPhone)
             send(e2ee.encrypt(peerPhone, text))
         }
-        noteKeyChange(conversationId, peerPhone)
         return result
-    }
-
-    /** Adds a "security code changed" note to the thread when [peerPhone]'s key was just replaced. */
-    private fun noteKeyChange(conversationId: Long, peerPhone: String) {
-        if (!e2ee.takeKeyChange(peerPhone)) return
-        store.putInOrder(
-            StoredMessage(
-                id = newLocalId(),
-                conversationId = conversationId,
-                senderId = NOTE_SENDER,
-                text = "",
-                replyTo = null,
-                createdAtMs = System.currentTimeMillis(),
-            ),
-        )
-        threadChanges.tryEmit(conversationId)
     }
 
     /**
@@ -474,7 +457,7 @@ class RelayRepository(context: Context) {
             e2ee.rebuildSession(phone)
             rebuiltAt[phone] = now
         }
-        sendEncrypted(request.conversationId, phone, row.text) { message ->
+        sendEncrypted(phone, row.text) { message ->
             fields.put("ciphertext", message.ciphertext).put("recipient_identity_key", message.recipientKey)
             realtime.request("resend", fields)
         }
@@ -501,7 +484,7 @@ class RelayRepository(context: Context) {
     /** Sets this phone's reaction on a message to [emoji], replacing an earlier one. One-to-one chats only. */
     fun react(conversationId: Long, peerPhone: String, messageId: Long, emoji: String) {
         if (peerPhone.isEmpty()) throw E2eeException("Reactions are only available in one-to-one chats.")
-        sendEncrypted(conversationId, peerPhone, emoji) { message ->
+        sendEncrypted(peerPhone, emoji) { message ->
             try {
                 val fields = JSONObject()
                     .put("conversation_id", conversationId)
@@ -550,18 +533,37 @@ class RelayRepository(context: Context) {
     }
 
     /**
+     * The server's "key changed" event for a thread. It becomes a note, and every phone in the thread shows it. There is
+     * nothing to decrypt: the event carries no ciphertext.
+     */
+    private fun storeKeyChange(event: RealtimeEvent.Message): Boolean {
+        store.putInOrder(
+            StoredMessage(
+                id = event.messageId,
+                conversationId = event.conversationId,
+                senderId = if (event.senderId == myUserId) NOTE_SELF_SENDER else NOTE_SENDER,
+                text = "",
+                replyTo = null,
+                createdAtMs = epochMillis(event.createdAt),
+            ),
+        )
+        threadChanges.tryEmit(event.conversationId)
+        return true
+    }
+
+    /**
      * A message this phone cannot decrypt (usually one encrypted for an earlier phone) is shown as a placeholder and
      * not acked, and its sender is asked to encrypt it again. The new copy arrives as the same message id.
      */
     private fun storeMessage(event: RealtimeEvent.Message): Boolean {
         val existing = store.message(event.messageId)
         if (existing != null && existing.state != MessageState.UNREADABLE) return true
+        if (event.kind == KEY_CHANGED_KIND) return storeKeyChange(event)
         val text = try {
             e2ee.decrypt(event.senderPhone, event.ciphertext)
         } catch (e: Exception) {
             null
         }
-        noteKeyChange(event.conversationId, event.senderPhone)
         if (existing == null) {
             store.putInOrder(
                 StoredMessage(
@@ -636,7 +638,8 @@ class RelayRepository(context: Context) {
             myReaction = mine,
             replyToId = replyTo,
             othersReactions = others,
-            keyChangeNote = senderId == NOTE_SENDER,
+            keyChangeNote = senderId == NOTE_SENDER || senderId == NOTE_SELF_SENDER,
+            keyChangeSelf = senderId == NOTE_SELF_SENDER,
         )
     }
 
@@ -673,6 +676,7 @@ class RelayRepository(context: Context) {
 
         /** The server's answer when the ciphertext was made for a key the contact no longer uses. */
         const val KEY_CHANGED = 409
+        const val KEY_CHANGED_KIND = "key_changed"
         const val RESEND_MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
         const val REBUILD_INTERVAL_MS = 60_000L
         const val RETRY_WAIT_MS = 5_000L

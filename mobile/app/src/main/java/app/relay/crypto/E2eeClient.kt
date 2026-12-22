@@ -133,10 +133,6 @@ class E2eeClient(context: Context, private val api: RelayApi) {
     @Synchronized
     fun forgetSession(peerPhone: String) = store.deleteSession(SignalProtocolAddress(peerPhone, DEVICE_ID))
 
-    /** True once after [peerPhone]'s key was replaced by a new one. */
-    @Synchronized
-    fun takeKeyChange(peerPhone: String): Boolean = store.takeKeyChange(peerPhone)
-
     /** Sets up the session with [peerPhone] ahead of time, so the first message does not wait for the key bundle. */
     fun prepareSession(peerPhone: String) = ensureSession(SignalProtocolAddress(peerPhone, DEVICE_ID))
 
