@@ -66,11 +66,13 @@ def store_message(user, conversation: Conversation, ciphertext: str, reply_to_id
         reply = Message.objects.filter(pk=reply_to_id).first()
         if reply is not None and reply.conversation_id != conversation.id:
             raise ServiceError("Reply target is in another conversation.")
+    recipients = conversation.participants.exclude(pk=user.pk)
+    if not conversation.is_group and not recipients.exists():
+        raise ServiceError("This contact is no longer on Relay.", status=410)
     with transaction.atomic():
         message = Message.objects.create(
             conversation=conversation, sender=user, ciphertext=ciphertext, reply_to=reply_to_id
         )
-        recipients = conversation.participants.exclude(pk=user.pk)
         MessageDelivery.objects.bulk_create(
             [MessageDelivery(message=message, recipient=person) for person in recipients]
         )
@@ -148,6 +150,8 @@ def write_reaction_delivery(user, conversation: Conversation, message_id: int, c
     if row_conversation is not None and row_conversation != conversation.id:
         raise ServiceError("Not found.", status=404)
     other = conversation.participants.exclude(pk=user.pk).first()
+    if other is None:
+        raise ServiceError("This contact is no longer on Relay.", status=410)
     return ReactionDelivery.objects.create(
         recipient=other,
         conversation=conversation,

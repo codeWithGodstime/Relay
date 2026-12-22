@@ -123,7 +123,10 @@ class OtpVerifyView(generics.GenericAPIView):
 
 
 class MeView(generics.RetrieveDestroyAPIView):
-    """GET returns my account. DELETE deletes it, with my messages, keys, contacts and reactions."""
+    """
+    GET returns my account. DELETE deletes it, with my keys, contacts and reactions. One-to-one threads stay for the
+    other person, with their history. Groups stay for the rest.
+    """
 
     serializer_class = UserSerializer
 
@@ -131,16 +134,16 @@ class MeView(generics.RetrieveDestroyAPIView):
         return self.request.user
 
     def perform_destroy(self, user):
-        # One-to-one threads end with the account, so they are removed for the other person too. In a group
-        # the account is only taken out of the members, and the group stays for the rest.
+        # The account leaves its threads; the other person keeps each one-to-one thread and its history. A group
+        # is only left by this account, and stays for the rest.
         with transaction.atomic():
             mine = list(Conversation.objects.filter(participants=user))
-            direct = [c for c in mine if not c.is_group]
-            # The other person in each thread is told, on their socket, that the thread is gone.
+            # The other person in each thread is told on their socket, so their list reloads.
             direct_notice = [
-                (c.id, list(c.participants.exclude(pk=user.pk).values_list("pk", flat=True))) for c in direct
+                (c.id, list(c.participants.exclude(pk=user.pk).values_list("pk", flat=True)))
+                for c in mine
+                if not c.is_group
             ]
-            Conversation.objects.filter(pk__in=[c.pk for c in direct]).delete()
             group_ids = [c.pk for c in mine if c.is_group]
             # The revoke signal closes this account's socket as the user row goes.
             user.delete()
