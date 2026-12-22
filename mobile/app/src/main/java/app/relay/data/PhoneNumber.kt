@@ -20,6 +20,16 @@ fun normalizeNgPhone(raw: String): String? {
     }
 }
 
+/**
+ * Whether the field may show this text while typing: digits only, at most 10 of them,
+ * or 11 when it starts with the local 0.
+ */
+fun acceptsPhoneInput(raw: String): Boolean {
+    if (!raw.all { it.isDigit() }) return false
+    val maxDigits = if (raw.startsWith("0")) 11 else 10
+    return raw.length <= maxDigits
+}
+
 /** Display form, e.g. +234 803 123 4567. */
 fun formatNgPhone(e164: String): String =
     if (e164.length == 14) "${e164.substring(0, 4)} ${e164.substring(4, 7)} ${e164.substring(7, 10)} ${e164.substring(10)}"

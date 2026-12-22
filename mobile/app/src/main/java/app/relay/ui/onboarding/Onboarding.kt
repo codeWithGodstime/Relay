@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import app.relay.data.initialsOf
+import app.relay.data.acceptsPhoneInput
 import app.relay.data.normalizeNgPhone
 import app.relay.ui.common.InitialsAvatar
 import app.relay.ui.common.RelayPrimaryButton
@@ -111,7 +112,7 @@ fun PhoneScreen(onContinue: (String) -> Unit, sending: Boolean = false) {
             Spacer(Modifier.width(12.dp))
             TextField(
                 value = input,
-                onValueChange = { input = it },
+                onValueChange = { if (acceptsPhoneInput(it)) input = it },
                 placeholder = { Text("080 1234 5678", color = TextMuted) },
                 singleLine = true,
                 isError = showError,
