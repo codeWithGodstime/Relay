@@ -880,6 +880,13 @@ private fun EmptyThread(initials: String, name: String, encrypted: Boolean, onOp
     }
 }
 
+/**
+ * Longest message the composer accepts, in UTF-8 bytes. The server accepts one ciphertext of up to 4096
+ * characters (backend/chat/serializers.py). Encryption adds base64 (4/3) and the envelope, so 2048 bytes of text
+ * stays under that with room for the extra keys in a session's first message.
+ */
+private const val MAX_MESSAGE_BYTES = 2048
+
 /** One full-width pill. The send button sits inside it and appears only when there is something to send. */
 @Composable
 private fun Composer(onTyping: () -> Unit, onSend: (String) -> Unit) {
@@ -894,6 +901,7 @@ private fun Composer(onTyping: () -> Unit, onSend: (String) -> Unit) {
         // Sending keeps the keyboard open and the cursor in the field, ready for the next message.
         focus.requestFocus()
     }
+    val bytesUsed = value.toByteArray(Charsets.UTF_8).size
     val canSend = value.isNotBlank()
     var focused by remember { mutableStateOf(false) }
     val borderColor by animateColorAsState(
@@ -901,62 +909,79 @@ private fun Composer(onTyping: () -> Unit, onSend: (String) -> Unit) {
         animationSpec = tween(Motion.FAST_MS),
         label = "composer-border",
     )
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(24.dp))
-            .background(Surface)
-            .border(1.dp, borderColor, RoundedCornerShape(24.dp)),
-        verticalAlignment = Alignment.Bottom,
+            .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        BasicTextField(
-            value = value,
-            onValueChange = {
-                value = it
-                if (it.isNotBlank()) onTyping()
-            },
-            maxLines = 5,
-            textStyle = TextStyle(color = TextPrimary, fontSize = 16.sp, lineHeight = 24.sp),
-            cursorBrush = SolidColor(Primary),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { submit() }),
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .focusRequester(focus)
-                .onFocusChanged { focused = it.isFocused },
-            decorationBox = { field ->
-                Box(modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp)) {
-                    if (value.isEmpty()) Text("Message", color = TextMuted, fontSize = 16.sp, lineHeight = 24.sp)
-                    field()
-                }
-            },
-        )
-        // The button's space is kept while it is hidden, so the text never re-wraps when it appears.
-        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-            // Named in full: inside a Row the plain name picks the RowScope version, which also changes width.
-            androidx.compose.animation.AnimatedVisibility(
-                visible = canSend,
-                enter = scaleIn(Motion.pop(), initialScale = 0.6f) + fadeIn(tween(Motion.FAST_MS)),
-                exit = scaleOut(tween(Motion.FAST_MS), targetScale = 0.6f) + fadeOut(tween(Motion.FAST_MS)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Primary)
-                        .pressable(enabled = canSend, onClick = { submit() }),
-                    contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Surface)
+                .border(1.dp, borderColor, RoundedCornerShape(24.dp)),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            BasicTextField(
+                value = value,
+                onValueChange = {
+                    // At the limit the field refuses further input, but the send button stays.
+                    if (it.toByteArray(Charsets.UTF_8).size <= MAX_MESSAGE_BYTES) {
+                        value = it
+                        if (it.isNotBlank()) onTyping()
+                    }
+                },
+                maxLines = 5,
+                textStyle = TextStyle(color = TextPrimary, fontSize = 16.sp, lineHeight = 24.sp),
+                cursorBrush = SolidColor(Primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submit() }),
+                modifier = Modifier
+                    .weight(1f)
+                    .focusRequester(focus)
+                    .onFocusChanged { focused = it.isFocused },
+                decorationBox = { field ->
+                    Box(modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp)) {
+                        if (value.isEmpty()) Text("Message", color = TextMuted, fontSize = 16.sp, lineHeight = 24.sp)
+                        field()
+                    }
+                },
+            )
+            // The button's space is kept while it is hidden, so the text never re-wraps when it appears.
+            Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                // Named in full: inside a Row the plain name picks the RowScope version, which also changes width.
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = canSend,
+                    enter = scaleIn(Motion.pop(), initialScale = 0.6f) + fadeIn(tween(Motion.FAST_MS)),
+                    exit = scaleOut(tween(Motion.FAST_MS), targetScale = 0.6f) + fadeOut(tween(Motion.FAST_MS)),
                 ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Send",
-                        tint = Background,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Primary)
+                            .pressable(enabled = canSend, onClick = { submit() }),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = "Send",
+                            tint = Background,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
         }
+        // Always visible, small and quiet.
+        Text(
+            text = "$bytesUsed/$MAX_MESSAGE_BYTES",
+            color = TextMuted,
+            fontSize = 10.sp,
+            modifier = Modifier
+                .align(Alignment.End)
+                .padding(top = 2.dp),
+        )
     }
 }
