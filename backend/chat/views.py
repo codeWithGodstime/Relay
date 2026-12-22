@@ -9,12 +9,13 @@ from rest_framework import generics, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 
+from .backends import remember_password
 from .keys import BUNDLE_DEVICE_ID, LOW_WATER_MARK, MAX_ONE_TIME_PREKEYS
 from .models import (
     Contact,
     Conversation,
     Device,
-    Message,
+    MessageDelivery,
     OneTimePreKey,
     SignalIdentity,
     TypingState,
@@ -24,7 +25,10 @@ from .phone import normalize_ng_phone
 from .realtime import (
     notify_conversation,
     notify_conversation_changed,
+    notify_identity_changed,
     notify_keys_low,
+    notify_resend,
+    notify_revoked,
     notify_typing,
 )
 from .services import (
@@ -33,8 +37,8 @@ from .services import (
     ack_deliveries,
     clear_reaction,
     pending_for,
+    send_message,
     set_reaction,
-    store_message,
 )
 from .serializers import (
     ContactCreateSerializer,
@@ -66,12 +70,21 @@ class RegisterView(generics.CreateAPIView):
     def create(self, request, *args, **kwargs):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
+        old = User.objects.filter(username=serializer.validated_data["phone"]).first()
+        if old is not None and not old.is_active:
+            return Response({"detail": "This account is disabled."}, status=status.HTTP_403_FORBIDDEN)
+        # An account already on this number moves to this phone (see RegisterSerializer.create).
         user = serializer.save()
+        if old is not None:
+            notify_revoked(user.pk)  # closes the old phone's socket
+            notify_identity_changed(user)  # contacts drop the session built on the old keys
+        # The app signs in right after this, so skip the slow hash on its first request.
+        remember_password(user, serializer.validated_data["password"])
         return Response(UserSerializer(user).data, status=status.HTTP_201_CREATED)
 
 
 class OtpRequestView(generics.GenericAPIView):
-    """Sends a six-digit code to a new number. Refuses numbers that already have an account."""
+    """Sends a six-digit code to any Nigerian number, new or already on Relay."""
 
     serializer_class = OtpRequestSerializer
     permission_classes = [AllowAny]
@@ -116,11 +129,8 @@ class MeView(generics.RetrieveDestroyAPIView):
         return self.request.user
 
     def perform_destroy(self, user):
-        """
-        Removes the account and everything it wrote: its messages, keys, devices, contacts and reactions.
-        One-to-one threads end with the account, so they are removed for the other person too. In a group
-        the account is only taken out of the members, and the group stays for the rest.
-        """
+        # One-to-one threads end with the account, so they are removed for the other person too. In a group
+        # the account is only taken out of the members, and the group stays for the rest.
         with transaction.atomic():
             mine = list(Conversation.objects.filter(participants=user))
             direct = [c for c in mine if not c.is_group]
@@ -291,15 +301,17 @@ class MessageCreateView(generics.CreateAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            message = store_message(
+            message = send_message(
                 request.user,
                 conversation,
                 serializer.validated_data.get("ciphertext"),
                 serializer.validated_data.get("reply_to"),
+                serializer.validated_data.get("client_id"),
+                serializer.validated_data.get("recipient_identity_key"),
             )
         except ServiceError as exc:
             return Response({"detail": exc.detail}, status=exc.status)
-        return Response(MessageSerializer(message).data, status=status.HTTP_201_CREATED)
+        return Response(message, status=status.HTTP_201_CREATED)
 
 
 class DeliveryListView(generics.GenericAPIView):
@@ -337,27 +349,32 @@ class ReactionView(generics.GenericAPIView):
     permission_classes = [IsAuthenticated]
     serializer_class = ReactionWriteSerializer
 
-    def get_conversation_and_message(self):
-        conversation = get_object_or_404(
+    def get_conversation(self):
+        # The message may already be deleted (everyone acked it), so only the conversation is looked up here.
+        return get_object_or_404(
             Conversation, pk=self.kwargs["conversation_id"], participants=self.request.user
         )
-        message = get_object_or_404(Message, pk=self.kwargs["message_id"], conversation=conversation)
-        return conversation, message
 
     def put(self, request, *args, **kwargs):
-        conversation, message = self.get_conversation_and_message()
+        conversation = self.get_conversation()
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         try:
-            set_reaction(request.user, conversation, message, serializer.validated_data["ciphertext"])
+            set_reaction(
+                request.user,
+                conversation,
+                self.kwargs["message_id"],
+                serializer.validated_data["ciphertext"],
+                serializer.validated_data.get("recipient_identity_key"),
+            )
         except ServiceError as exc:
             return Response({"detail": exc.detail}, status=exc.status)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     def delete(self, request, *args, **kwargs):
-        conversation, message = self.get_conversation_and_message()
+        conversation = self.get_conversation()
         try:
-            clear_reaction(request.user, conversation, message)
+            clear_reaction(request.user, conversation, self.kwargs["message_id"])
         except ServiceError as exc:
             return Response({"detail": exc.detail}, status=exc.status)
         return Response(status=status.HTTP_204_NO_CONTENT)
@@ -381,6 +398,7 @@ class SignalIdentityView(generics.GenericAPIView):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+        previous = SignalIdentity.objects.filter(user=request.user).values_list("identity_key", flat=True).first()
         with transaction.atomic():
             SignalIdentity.objects.update_or_create(
                 user=request.user,
@@ -397,6 +415,13 @@ class SignalIdentityView(generics.GenericAPIView):
             )
             # The old one-time pre-keys belong to the previous identity. Their private halves are gone.
             OneTimePreKey.objects.filter(user=request.user).delete()
+        # A new key: contacts drop the session built on the old one and send again what was waiting for keys.
+        if previous != data["identity_key"]:
+            notify_identity_changed(request.user)
+        # Senders asked to encrypt a message again could not do it without this key. Ask them now.
+        waiting = MessageDelivery.objects.filter(recipient=request.user, needs_resend=True)
+        for delivery in waiting.select_related("message", "recipient"):
+            notify_resend(delivery)
         return Response({"uploaded": True}, status=status.HTTP_200_OK)
 
 

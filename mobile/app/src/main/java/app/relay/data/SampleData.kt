@@ -34,6 +34,10 @@ data class MessagePreview(
     val time: String,
     val read: Boolean = false,
     val failed: Boolean = false,
+    /** Not delivered yet because the phone is offline. It sends by itself when the connection is back. */
+    val waiting: Boolean = false,
+    /** The id this phone gave the message when it was typed (negative), or null for received messages. */
+    val localId: Long? = null,
     /** Epoch milliseconds when the message was sent. 0 when unknown (not yet sent, or unparsable). */
     val sentAt: Long = 0L,
     val reactions: List<ReactionChip> = emptyList(),
@@ -43,7 +47,12 @@ data class MessagePreview(
     val replyToId: Long? = null,
     /** Emoji chosen by the other people in the chat, by user id. This phone's own choice is [myReaction]. */
     val othersReactions: Map<Long, String> = emptyMap(),
+    /** Not a message: a note that the contact's security code changed. */
+    val keyChangeNote: Boolean = false,
 ) {
+    /** Identity of the row on screen. It does not change when the server numbers a message. */
+    val key: Long get() = localId ?: id
+
     /**
      * This message with this phone's reaction set to [emoji] (or removed when null). Used to update the
      * screen at once, before the server confirms.

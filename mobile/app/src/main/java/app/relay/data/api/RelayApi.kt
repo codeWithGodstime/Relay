@@ -77,7 +77,7 @@ class RelayApi(
     private val credentials: () -> Pair<String, String>?,
 ) {
 
-    /** Asks the server to text a six-digit code to a new number. Fails if the number already has an account. */
+    /** Asks the server to text a six-digit code to a new number. A number that already has an account moves to this phone. */
     fun requestCode(phone: String) {
         request("POST", "otp/request/", JSONObject().put("phone", phone), auth = false)
     }
@@ -104,8 +104,11 @@ class RelayApi(
         request("DELETE", "me/")
     }
 
-    fun conversations(): List<ApiConversation> {
-        val array = JSONArray(request("GET", "conversations/"))
+    /** The server's conversation list as JSON text, so the phone can keep a copy. Read it with [parseConversations]. */
+    fun conversationsJson(): String = request("GET", "conversations/")
+
+    fun parseConversations(json: String): List<ApiConversation> {
+        val array = JSONArray(json)
         return List(array.length()) { parseConversation(array.getJSONObject(it)) }
     }
 
@@ -150,15 +153,22 @@ class RelayApi(
     }
 
     /** Posts an encrypted message over REST. Used only when the socket is closed; see [RealtimeClient.request]. */
-    fun sendMessage(conversationId: Long, ciphertext: String, replyTo: Long? = null): ApiMessage {
-        val body = JSONObject().put("ciphertext", ciphertext)
+    fun sendMessage(
+        conversationId: Long,
+        ciphertext: String,
+        recipientKey: String,
+        replyTo: Long? = null,
+        clientId: String? = null,
+    ): ApiMessage {
+        val body = JSONObject().put("ciphertext", ciphertext).put("recipient_identity_key", recipientKey)
         if (replyTo != null) body.put("reply_to", replyTo)
+        if (clientId != null) body.put("client_id", clientId)
         return parseMessage(JSONObject(request("POST", "conversations/$conversationId/messages/", body)))
     }
 
     /** Sets this account's reaction on a message, replacing any earlier one. [ciphertext] is the encrypted emoji. */
-    fun putReaction(conversationId: Long, messageId: Long, ciphertext: String) {
-        val body = JSONObject().put("ciphertext", ciphertext)
+    fun putReaction(conversationId: Long, messageId: Long, ciphertext: String, recipientKey: String) {
+        val body = JSONObject().put("ciphertext", ciphertext).put("recipient_identity_key", recipientKey)
         request("PUT", "conversations/$conversationId/messages/$messageId/reaction/", body)
     }
 
@@ -256,11 +266,30 @@ class RelayApi(
 
     private fun unb64(text: String): ByteArray = Base64.decode(text, Base64.NO_WRAP)
 
+    /**
+     * A kept-alive socket that the server has already closed fails on its first use, with no reply at all.
+     * Retry once on a fresh socket, but only when repeating the call cannot do harm: reads, deletes, and the
+     * sign-up calls (no account yet). A POST that is signed in (a message, a contact) is never repeated.
+     */
     private fun request(
         method: String,
         path: String,
         body: JSONObject? = null,
         auth: Boolean = true,
+    ): String {
+        val repeatable = method != "POST" || !auth
+        return try {
+            send(method, path, body, auth)
+        } catch (e: ApiException) {
+            if (e.code == 0 && repeatable) send(method, path, body, auth) else throw e
+        }
+    }
+
+    private fun send(
+        method: String,
+        path: String,
+        body: JSONObject?,
+        auth: Boolean,
     ): String {
         val connection = (URL(baseUrl + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
@@ -286,10 +315,12 @@ class RelayApi(
             if (status !in 200..299) throw ApiException(status, errorMessage(text, status))
             return text
         } catch (e: IOException) {
-            throw ApiException(0, "Can't reach Relay. Check your connection.")
-        } finally {
+            // A broken connection must not go back to the pool.
             connection.disconnect()
+            throw ApiException(0, "Can't reach Relay. Check your connection.")
         }
+        // No disconnect on success: the body was read and closed, so the socket stays open for the next call
+        // and skips a new TLS handshake.
     }
 
     /** DRF errors are JSON: `{"detail": "..."}` or `{"field": ["msg"]}`. Show the first message. */

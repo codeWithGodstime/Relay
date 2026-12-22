@@ -4,6 +4,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import app.relay.ui.common.Motion
 import app.relay.ui.common.popIn
 import app.relay.ui.common.riseIn
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.WindowInsets
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -39,10 +43,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -78,48 +82,20 @@ fun SplashScreen(onDone: () -> Unit) {
     }
 }
 
+/**
+ * The start screen: the phone number, then Start. Nigeria only: fixed +234 prefix, no country picker.
+ * A number already set up on this phone opens straight away; a new number gets a code first.
+ */
 @Composable
-fun WelcomeScreen(onCreateAccount: () -> Unit, onLogin: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .background(Background)
-            .padding(horizontal = Margin, vertical = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 96.dp)) {
-            LogoMark()
-            Spacer(Modifier.height(24.dp))
-            Text("Relay", color = TextPrimary, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Stay close to the people who matter",
-                color = TextMuted,
-                fontSize = 16.sp,
-                lineHeight = 24.sp,
-                textAlign = TextAlign.Center,
-            )
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-            RelayPrimaryButton(text = "Create account", onClick = onCreateAccount)
-            RelayTextLink(text = "I already have an account", onClick = onLogin)
-        }
-    }
-}
-
-/** Phone number entry. Nigeria only: fixed +234 prefix, no country picker. */
-@Composable
-fun PhoneScreen(onBack: () -> Unit, onContinue: (String) -> Unit, sending: Boolean = false) {
+fun PhoneScreen(onContinue: (String) -> Unit, sending: Boolean = false) {
     var input by remember { mutableStateOf("") }
     val normalized = normalizeNgPhone(input)
     val showError = input.isNotBlank() && normalized == null
 
-    ScreenFrame(onBack = onBack) {
-        Text("What's your phone number?", color = TextPrimary, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
+    ScreenFrame(onBack = null) {
+        Text("Relay", color = TextPrimary, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
-        Text("We'll send a 6-digit code.", color = TextMuted, fontSize = 16.sp, lineHeight = 24.sp)
+        Text("Enter your phone number to start.", color = TextMuted, fontSize = 16.sp, lineHeight = 24.sp)
         Spacer(Modifier.height(32.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -163,7 +139,7 @@ fun PhoneScreen(onBack: () -> Unit, onContinue: (String) -> Unit, sending: Boole
         }
         Spacer(Modifier.height(24.dp))
         RelayPrimaryButton(
-            text = "Continue",
+            text = "Start",
             enabled = normalized != null && !sending,
             loading = sending,
             onClick = { normalized?.let(onContinue) },
@@ -289,6 +265,13 @@ fun ProfileSetupScreen(
     var name by remember { mutableStateOf("") }
     var nameRequired by remember { mutableStateOf(false) }
     val initials = initialsOf(name)
+    fun submit() {
+        when {
+            saving -> Unit
+            name.isBlank() -> nameRequired = true
+            else -> onContinue(name.trim())
+        }
+    }
 
     ScreenFrame(onBack = onBack) {
         Text("Set up your profile", color = TextPrimary, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
@@ -299,9 +282,12 @@ fun ProfileSetupScreen(
             fontSize = 14.sp,
             lineHeight = 20.sp,
         )
-        Spacer(Modifier.height(32.dp))
-        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            InitialsAvatar(initials = initials, size = 96.dp)
+        // The avatar makes room for the keyboard, so Continue stays in view on small screens.
+        if (WindowInsets.ime.getBottom(LocalDensity.current) == 0) {
+            Spacer(Modifier.height(32.dp))
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                InitialsAvatar(initials = initials, size = 96.dp)
+            }
         }
         Spacer(Modifier.height(32.dp))
         Text("Your name", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -314,6 +300,9 @@ fun ProfileSetupScreen(
             },
             placeholder = { Text("Enter your full name", color = TextMuted) },
             singleLine = true,
+            // The keyboard's own Done key continues, so the button does not have to be reached.
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submit() }),
             isError = nameRequired,
             shape = RoundedCornerShape(12.dp),
             colors = TextFieldDefaults.colors(
@@ -338,62 +327,7 @@ fun ProfileSetupScreen(
         RelayPrimaryButton(
             text = "Continue",
             loading = saving,
-            onClick = {
-                when {
-                    name.isBlank() -> nameRequired = true
-                    else -> onContinue(name.trim())
-                }
-            },
-        )
-    }
-}
-
-/** Login for existing accounts: the password for the number entered on the Phone screen. */
-@Composable
-fun PasswordLoginScreen(
-    phoneE164: String,
-    onBack: () -> Unit,
-    onSignIn: (password: String) -> Unit,
-    signingIn: Boolean = false,
-    error: String? = null,
-) {
-    var password by remember { mutableStateOf("") }
-    val masked = phoneE164.let { p -> if (p.length == 14) "${p.substring(0, 7)} *** ${p.substring(10)}" else p }
-
-    ScreenFrame(onBack = onBack) {
-        Text("Enter your password", color = TextPrimary, fontSize = 28.sp, lineHeight = 34.sp, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        Text("For $masked", color = TextMuted, fontSize = 16.sp, lineHeight = 24.sp)
-        Spacer(Modifier.height(32.dp))
-        TextField(
-            value = password,
-            onValueChange = { password = it },
-            placeholder = { Text("Password", color = TextMuted) },
-            singleLine = true,
-            isError = error != null,
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            shape = RoundedCornerShape(12.dp),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = Surface,
-                unfocusedContainerColor = Surface,
-                errorContainerColor = Surface,
-                focusedIndicatorColor = Primary,
-                unfocusedIndicatorColor = Border,
-                errorIndicatorColor = Error,
-            ),
-            modifier = Modifier.fillMaxWidth().height(52.dp),
-        )
-        if (error != null) {
-            Spacer(Modifier.height(12.dp))
-            Text(error, color = Error, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
-        }
-        Spacer(Modifier.height(24.dp))
-        RelayPrimaryButton(
-            text = "Log in",
-            enabled = password.isNotEmpty(),
-            loading = signingIn,
-            onClick = { onSignIn(password) },
+            onClick = { submit() },
         )
     }
 }
@@ -410,20 +344,28 @@ private fun LogoMark() {
 }
 
 @Composable
-private fun ScreenFrame(onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+private fun ScreenFrame(onBack: (() -> Unit)?, content: @Composable ColumnScope.() -> Unit) {
     // safeDrawing keeps the frame clear of the status bar, navigation bar, and the keyboard.
     Column(modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).background(Background)) {
         Row(
             modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = Margin),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RelayTextLink(text = "Back", onClick = onBack)
+            if (onBack != null) {
+                RelayTextLink(text = "Back", onClick = onBack)
+            } else {
+                Spacer(Modifier.width(48.dp))
+            }
             Spacer(Modifier.weight(1f))
             Text("Relay", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
             Spacer(Modifier.width(48.dp))
         }
         // The body rises into place on each step, so moving between screens feels continuous.
-        Column(modifier = Modifier.fillMaxSize().padding(horizontal = Margin).riseIn(), content = content)
+        // It scrolls, so on a small phone the keyboard never squashes the fields or hides the button.
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Margin).riseIn(),
+            content = content,
+        )
     }
 }

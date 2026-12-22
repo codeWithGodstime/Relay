@@ -152,12 +152,37 @@ The security code is a 60-digit number made from both identity keys and both pho
 changes when either key changes.
 
 - **Showing it.** Tap a contact's name in the chat. The screen shows the code in 12 groups of five digits.
-- **Verifying.** The user compares the code in person or on a trusted call, then marks it "The codes match".
-  The app stores a copy of the verified key. The mark is lost if the contact's key changes.
-- **Key changed.** A known contact presenting a different identity key is refused. The new key is kept as
-  *pending*, the chat header shows "Security code changed", and the screen shows the new code.
-  Nothing trusts the new key until the user accepts it, which also clears the old session.
+- **Verifying.** Optional. The user compares the code in person or on a trusted call, then marks it "The codes
+  match". The app stores a copy of the verified key.
+- **Key changed, contact not verified.** The new key is used at once and the chat shows a "security code changed" note.
+- **Key changed, contact verified.** The new key is kept as *pending*. Their messages can be read, but sending is
+  refused until the user accepts the new code on the security screen. Accepting clears the verified mark.
 - **Server.** The server never sees the code or the keys used to make it. Comparing codes is done outside Relay.
+
+## 6d. Moving to a new phone
+
+Registering a number that already has an account keeps the account: same user id, chats and contacts. The new
+password signs the old phone out, and the old phone's public keys are deleted. The new phone starts with empty threads,
+because history is only on phones. The other person's history is not touched.
+
+- **Sending with an old key.** `send`, `react` and `resend` carry `recipient_identity_key`, the key the text was
+  encrypted for. If it is not the recipient's current key the server answers 409 and stores nothing. The phone fetches
+  the new keys, encrypts again and sends once more.
+- **Messages already waiting for the old phone.** The new phone cannot decrypt them. It shows "Waiting for this
+  message", does not ack, and sends `retry`. The server marks the delivery `needs_resend` and sends the sender's phone a
+  `resend` event (repeated on connect and when the new keys are published). The sender encrypts its stored copy again
+  and answers with `resend`; the message keeps its id and place.
+- **Limits.** At most 2 resends for one message. A phone resends only its own messages, up to 30 days old. When the
+  sender no longer has the text, the placeholder becomes "[Unreadable message]".
+- **Reactions** sent to the old phone are not resent.
+- **Contacts' sessions.** When an account's identity key changes (a new install, or a new phone), the server sends an
+  `identity` event over the socket to each one-to-one contact, and `POST`/`PUT` of `keys/identity/` and the move in
+  `register/` both do this when the key differs. The contact's phone drops the session built on the old key
+  (`E2eeClient.forgetSession`), so the old shared session is never used again. Its messages that failed while the
+  keys were missing go back in the outbox (`LocalStore.requeueFailed`), and the next send builds a session from the new
+  keys. The 409 check on send stays as a fallback for a missed event.
+- **Verified contacts.** A contact the user verified keeps the verified key. Their new key waits until the user accepts it
+  on the security screen. Accepting re-sends the messages that failed.
 
 ## 7. What the server can and cannot read
 
@@ -165,13 +190,13 @@ It can read: phone numbers, who messages whom and when, message sizes, typing ti
 keys with signatures.
 
 It cannot read: message text, identity or signed private keys, session state, or ratchet keys.
-A sender's trust in a key comes from the first key it saw for that number.
+A sender's trust in a key comes from the server: it uses the key the server gives for that number. Whoever controls
+the server, or can pass the code step for a number, could present their own key and receive new and undelivered messages.
+The contact sees the "security code changed" note, and a verified contact is protected from this.
 
 ## 8. Known gaps (not built yet)
 
-- **Changed keys.** Handled by the security code screen (section 8). Until the user accepts the new
-  key, sending is refused and incoming messages from that key stay unreadable.
-  Until that is built, a reinstall breaks that chat for the other person.
+- **History on a new phone.** No backup or device transfer. A new phone starts empty.
 - **Private keys in app storage.** They are plain bytes in SharedPreferences. Move them into the
   Android Keystore before release.
 - **One last-resort Kyber key.** Kyber pre-keys are not one-time, and rotate with the signed pre-key. Making them one-time is a later step.

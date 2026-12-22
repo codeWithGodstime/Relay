@@ -21,6 +21,7 @@ android {
         // or the RELAY_ENV environment variable. There is no default and no fallback.
         //   local   -> the Django dev server on this PC, reached from an emulator at 10.0.2.2:8000
         //   render  -> the hosted backend on Render
+        //   droplet -> the backend on the DigitalOcean droplet (Nginx, HTTPS via Let's Encrypt)
         // Example: .\gradlew.bat assembleDebug -PrelayEnv=local
         val relayEnvName = (project.findProperty("relayEnv") as String?)?.takeIf { it.isNotBlank() }
             ?: System.getenv("RELAY_ENV")?.takeIf { it.isNotBlank() }
@@ -30,6 +31,7 @@ android {
         val relayEnvs = mapOf(
             "local" to ("http://10.0.2.2:8000/api/" to "ws://10.0.2.2:8000/ws/chat/"),
             "render" to ("https://relay-api-t9z3.onrender.com/api/" to "wss://relay-api-t9z3.onrender.com/ws/chat/"),
+            "droplet" to ("https://104-248-247-25.sslip.io/api/" to "wss://104-248-247-25.sslip.io/ws/chat/"),
         )
         val (apiBaseUrl, wsUrl) = relayEnvs[relayEnvName] ?: throw GradleException(
             "Unknown relayEnv '$relayEnvName'. Use one of: ${relayEnvs.keys.joinToString()}."

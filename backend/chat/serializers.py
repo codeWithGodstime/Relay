@@ -1,4 +1,5 @@
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from rest_framework import serializers
 
 from .keys import (
@@ -9,7 +10,7 @@ from .keys import (
     SIGNATURE_LEN,
     decode_b64,
 )
-from .models import Contact, Conversation, Device, Message
+from .models import Contact, Conversation, Device, Message, OneTimePreKey, SignalIdentity
 from .otp import phone_from_token
 from .phone import normalize_ng_phone
 
@@ -47,8 +48,6 @@ class OtpRequestSerializer(serializers.Serializer):
             phone = normalize_ng_phone(value)
         except ValueError as exc:
             raise serializers.ValidationError(str(exc))
-        if User.objects.filter(username=phone).exists():
-            raise serializers.ValidationError("This number already has an account.")
         return phone
 
 
@@ -75,8 +74,6 @@ class RegisterSerializer(serializers.Serializer):
             phone = normalize_ng_phone(value)
         except ValueError as exc:
             raise serializers.ValidationError(str(exc))
-        if User.objects.filter(username=phone).exists():
-            raise serializers.ValidationError("This number already has an account.")
         return phone
 
     def validate(self, attrs):
@@ -84,12 +81,26 @@ class RegisterSerializer(serializers.Serializer):
             raise serializers.ValidationError({"verification_token": "Verify your number first."})
         return attrs
 
+    @transaction.atomic
     def create(self, validated):
-        user = User.objects.create_user(
-            username=validated["phone"],
-            password=validated["password"],
-            first_name=validated["name"],
-        )
+        user = User.objects.filter(username=validated["phone"]).first()
+        if user is None:
+            user = User.objects.create_user(
+                username=validated["phone"],
+                password=validated["password"],
+                first_name=validated["name"],
+            )
+        else:
+            # The same person on a new phone (the code proved the number). The account, its chats and its contacts
+            # stay. The new password signs the old phone out. The old phone's keys go, so nobody encrypts for it.
+            # Admin rights are never handed over by a text message.
+            user.first_name = validated["name"]
+            user.is_staff = False
+            user.is_superuser = False
+            user.set_password(validated["password"])
+            user.save()
+            SignalIdentity.objects.filter(user=user).delete()
+            OneTimePreKey.objects.filter(user=user).delete()
         if validated.get("device_model"):
             Device.objects.create(user=user, model=validated["device_model"])
         return user
@@ -176,15 +187,29 @@ class ReactionWriteSerializer(serializers.Serializer):
     """The encrypted emoji for the caller's reaction on one message."""
 
     ciphertext = serializers.CharField(max_length=4096)
+    recipient_identity_key = serializers.CharField(required=False, max_length=64)
 
 
 class MessageSerializer(serializers.ModelSerializer):
     sender = UserSerializer(read_only=True)
     reply_to = serializers.IntegerField(required=False, allow_null=True, min_value=1)
+    # Input only: a phone that resends with the same client_id gets the first answer back (see send_message).
+    client_id = serializers.CharField(write_only=True, required=False, max_length=64)
+    # Input only: the recipient key the ciphertext was made for (see check_recipient_key).
+    recipient_identity_key = serializers.CharField(write_only=True, required=False, max_length=64)
 
     class Meta:
         model = Message
-        fields = ["id", "conversation", "sender", "ciphertext", "reply_to", "created_at"]
+        fields = [
+            "id",
+            "conversation",
+            "sender",
+            "ciphertext",
+            "reply_to",
+            "client_id",
+            "recipient_identity_key",
+            "created_at",
+        ]
         read_only_fields = ["id", "conversation", "sender", "created_at"]
 
 

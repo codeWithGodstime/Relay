@@ -18,9 +18,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
@@ -29,49 +29,50 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Reply
+import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.filled.Error as ErrorIcon
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
@@ -79,6 +80,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -88,12 +90,22 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.relay.data.MessagePreview
@@ -119,28 +131,41 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 enum class ConversationState { Loading, Empty, Populated, Offline }
 
-/** A message newer than this, or one still sending, animates in. Older history appears without motion. */
-private const val FRESH_MS = 10_000L
-
-/** One row of the thread: a day label, a message bubble, or the typing indicator. */
+/** One row of the thread: the encryption note, a day label, a message bubble, or the typing indicator. */
 private sealed interface ThreadRow {
     val key: String
+
+    data object Encrypted : ThreadRow {
+        override val key = "encrypted"
+    }
+
+    class KeyChanged(messageKey: Long) : ThreadRow {
+        override val key = "key-changed-$messageKey"
+    }
 
     class Day(val label: String) : ThreadRow {
         override val key = "day-$label"
     }
 
+    // The key is the message's own key, not its server id, so a message keeps its row when the server numbers it.
     class Bubble(val message: MessagePreview, val first: Boolean, val last: Boolean) : ThreadRow {
-        override val key = "msg-${message.id}"
+        override val key = "msg-${message.key}"
     }
 
     data object Typing : ThreadRow {
         override val key = "typing"
     }
+}
+
+/** What the thread showed at the last layout, so the next one can tell what is new. Not state: nothing redraws from it. */
+private class Followed {
+    var messageKey: Long? = null
+    var rowKey: String? = null
 }
 
 /**
@@ -166,31 +191,36 @@ fun ConversationScreen(
     onRetry: (MessagePreview) -> Unit,
     onReact: (MessagePreview, String) -> Unit,
 ) {
-    var draft by remember { mutableStateOf("") }
     var pickerFor by remember { mutableStateOf<MessagePreview?>(null) }
     // The message the reader chose to reply to, or null. Its id goes with the next send.
     var replyingTo by remember { mutableStateOf<MessagePreview?>(null) }
     val textById = remember(messages) { messages.associate { it.id to it.text } }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val rows = remember(messages, typing) { buildRows(messages, typing) }
-    val atBottom by remember { derivedStateOf { !listState.canScrollForward } }
-    var placedInitially by remember { mutableStateOf(false) }
+    // The list is reversed: index 0 is the newest row, at the bottom, and it stays anchored there as the
+    // keyboard opens. Each day label sits above its first message, so it comes right after that message here.
+    val rows = remember(messages, typing, reactable) { buildRows(messages, typing, encrypted = reactable).asReversed() }
+    val scrolledUp by remember { derivedStateOf { listState.firstVisibleItemIndex > 1 } }
 
-    // First load jumps to the newest message. After that, follow the thread only when the reader is
-    // already near the bottom or has just sent something; otherwise leave their place alone.
-    val lastMessage = messages.lastOrNull()
-    LaunchedEffect(rows.size, lastMessage?.id) {
-        if (rows.isEmpty()) return@LaunchedEffect
-        if (!placedInitially) {
-            listState.scrollToItem(rows.lastIndex)
-            placedInitially = true
-        } else if (lastMessage?.outgoing == true || listState.rowsFromBottom() <= NEAR_BOTTOM_ROWS) {
-            listState.animateScrollToItem(rows.lastIndex)
+    // Runs before layout. Follows the thread when the reader just sent something, or is already at the bottom
+    // and a new row arrived. Otherwise the reader's place is kept.
+    val followed = remember { Followed() }
+    SideEffect {
+        val newest = messages.lastOrNull()
+        val newestRowKey = rows.firstOrNull()?.key
+        val sentNewMessage = newest != null && newest.key != followed.messageKey && newest.outgoing
+        val newRowAtBottom = newestRowKey != followed.rowKey && listState.firstVisibleItemIndex <= 2
+        if (sentNewMessage || newRowAtBottom) {
+            listState.requestScrollToItem(0)
+            // Once more after layout: if the list was measured with the old rows first, it keeps its old place
+            // and the new message would sit hidden below the bottom edge.
+            scope.launch { listState.scrollToItem(0) }
         }
+        followed.messageKey = newest?.key
+        followed.rowKey = newestRowKey
     }
 
-    // Taps on the thread, or a drag of it, close the keyboard, so the reader can always get it out of the way.
+    // A tap on the thread closes the keyboard, so the reader can always get it out of the way.
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     fun hideKeyboard() {
@@ -241,9 +271,10 @@ fun ConversationScreen(
             )
         },
     ) { padding ->
-        // The body sits between the top bar and the keyboard (Scaffold's padding includes the keyboard
-        // inset), so while typing the newest messages and the composer stay on screen.
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        // Material3's Scaffold padding covers the bars but not the keyboard. consumeWindowInsets tells imePadding
+        // the bars are already counted, so it adds only the part of the keyboard that rises above them. The body
+        // then ends at the keyboard, and the newest messages and the composer stay on screen while typing.
+        Column(modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
             AnimatedVisibility(
                 visible = state == ConversationState.Offline,
                 enter = expandVertically(tween(Motion.BASE_MS)) + fadeIn(tween(Motion.BASE_MS)),
@@ -252,20 +283,23 @@ fun ConversationScreen(
                 ConnectingBanner()
             }
 
-            Box(
+            // Measured once for the whole list. Measuring in every row makes scrolling stutter.
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     // A tap on the thread closes the keyboard. A drag only scrolls, so the reader can scroll
-                    // back through the thread while still typing.
+                    // back through the thread while still typing. Events are never consumed here. A press
+                    // is a drag once it has moved past the touch slop from where it went down, however slowly.
                     .pointerInput(Unit) {
                         awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
+                            val down = awaitFirstDown(requireUnconsumed = false)
                             var moved = false
                             var released = false
                             while (!released) {
                                 val event = awaitPointerEvent(PointerEventPass.Initial)
-                                if (event.changes.any { it.positionChange().getDistance() > viewConfiguration.touchSlop }) {
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change != null && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
                                     moved = true
                                 }
                                 released = event.changes.none { it.pressed }
@@ -274,41 +308,61 @@ fun ConversationScreen(
                         }
                     },
             ) {
+                val maxBubble = (maxWidth - 32.dp) * 0.78f
                 when (state) {
-                    ConversationState.Loading -> LoadingBubbles()
-                    ConversationState.Empty -> EmptyThread(contactInitials, contactName)
+                    ConversationState.Loading -> {
+                        // Blank for the first moment: the thread usually loads before the skeleton would show.
+                        var showSkeleton by remember { mutableStateOf(false) }
+                        LaunchedEffect(Unit) {
+                            delay(SKELETON_DELAY_MS)
+                            showSkeleton = true
+                        }
+                        if (showSkeleton) LoadingBubbles()
+                    }
+                    ConversationState.Empty -> EmptyThread(contactInitials, contactName, encrypted = reactable, onOpenSecurity)
                     ConversationState.Populated, ConversationState.Offline -> {
+                        // Rows are not animated (no animateItem). Its fades and slides restart each time the keyboard
+                        // resizes the list or a message changes state, which left bubbles out of place or unseen.
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
+                            reverseLayout = true,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         ) {
                             items(rows, key = { it.key }) { row ->
                                 when (row) {
-                                    is ThreadRow.Day -> DateSeparator(row.label, Modifier.animateItem())
-                                    is ThreadRow.Bubble -> BubbleRow(
-                                        message = row.message,
-                                        first = row.first,
-                                        last = row.last,
-                                        reactable = reactable && row.message.id > 0 && !row.message.failed,
-                                        canReply = reactable && row.message.id > 0 && !row.message.failed,
-                                        quote = row.message.replyToId?.let { id -> textById[id] ?: "Earlier message" },
-                                        onReply = { replyingTo = row.message },
-                                        modifier = Modifier.animateItem(),
-                                        onRetry = { onRetry(row.message) },
-                                        onOpenReactions = { pickerFor = row.message },
-                                        onQuickReact = { onReact(row.message, HEART) },
-                                        onToggleReaction = { emoji -> onReact(row.message, emoji) },
+                                    ThreadRow.Encrypted -> ThreadNote(encryptedText(contactName), onOpenSecurity)
+                                    is ThreadRow.KeyChanged -> ThreadNote(
+                                        "$contactName's security code changed, usually because of a new phone. Tap to check it.",
+                                        onOpenSecurity,
                                     )
-                                    ThreadRow.Typing -> TypingBubble(Modifier.animateItem())
+                                    is ThreadRow.Day -> DateSeparator(row.label)
+                                    is ThreadRow.Bubble -> {
+                                        // Reactions and replies need a delivered message; until then the options button is faded.
+                                        val canReply = reactable && row.message.id > 0 && !row.message.failed
+                                        BubbleRow(
+                                            message = row.message,
+                                            first = row.first,
+                                            last = row.last,
+                                            maxBubble = maxBubble,
+                                            reactable = reactable,
+                                            canReply = canReply,
+                                            quote = row.message.replyToId?.let { id -> textById[id] ?: "Earlier message" },
+                                            onRetry = { onRetry(row.message) },
+                                            onOpenReactions = { pickerFor = row.message },
+                                            onQuickReact = { onReact(row.message, HEART) },
+                                            onToggleReaction = { emoji -> onReact(row.message, emoji) },
+                                        )
+                                    }
+                                    ThreadRow.Typing -> TypingBubble()
                                 }
                             }
                         }
 
                         // Appears when the reader has scrolled up. Jumps to the newest message.
                         JumpToLatestButton(
-                            visible = !atBottom && rows.isNotEmpty(),
-                            onClick = { scope.launch { listState.animateScrollToItem(rows.lastIndex) } },
+                            visible = scrolledUp && rows.isNotEmpty(),
+                            onClick = { scope.launch { listState.animateScrollToItem(0) } },
                             modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
                         )
                     }
@@ -316,22 +370,18 @@ fun ConversationScreen(
             }
 
             replyingTo?.let { target ->
-                ReplyBar(text = target.text, onCancel = { replyingTo = null })
+                ReplyBar(
+                    title = if (target.outgoing) "Replying to yourself" else "Replying to $contactName",
+                    text = target.text,
+                    onCancel = { replyingTo = null },
+                )
             }
 
             Composer(
-                value = draft,
-                onValueChange = {
-                    draft = it
-                    if (it.isNotBlank()) onTyping()
-                },
-                onSend = {
-                    val text = draft.trim()
-                    if (text.isNotEmpty()) {
-                        onSend(text, replyingTo?.id)
-                        draft = ""
-                        replyingTo = null
-                    }
+                onTyping = onTyping,
+                onSend = { text ->
+                    onSend(text, replyingTo?.id)
+                    replyingTo = null
                 },
             )
         }
@@ -358,26 +408,23 @@ fun ConversationScreen(
 }
 
 private const val HEART = "❤️"
-private const val NEAR_BOTTOM_ROWS = 2
+private const val SKELETON_DELAY_MS = 200L
 
-/** How many rows sit below the visible part of the list. 0 means the newest row is on screen. */
-private fun LazyListState.rowsFromBottom(): Int {
-    val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: return 0
-    return layoutInfo.totalItemsCount - 1 - lastVisible
-}
-
-/** Turns messages into rows: a day label where the day changes, and bubbles grouped by sender and day. */
-private fun buildRows(messages: List<MessagePreview>, typing: Boolean): List<ThreadRow> {
+/** Turns messages into rows, oldest first: a day label where the day changes, and bubbles grouped by sender and day. */
+private fun buildRows(messages: List<MessagePreview>, typing: Boolean, encrypted: Boolean): List<ThreadRow> {
     val rows = mutableListOf<ThreadRow>()
+    if (encrypted) rows += ThreadRow.Encrypted
     messages.forEachIndexed { index, message ->
         val previous = messages.getOrNull(index - 1)
         val next = messages.getOrNull(index + 1)
         val day = dayOf(message.sentAt)
         val previousDay = previous?.let { dayOf(it.sentAt) }
         if (day != null && day != previousDay) rows += ThreadRow.Day(dayLabel(day))
-        val groupedWithPrevious = previous != null && previous.outgoing == message.outgoing && day == previousDay
-        val groupedWithNext = next != null && next.outgoing == message.outgoing && dayOf(next.sentAt) == day
-        rows += ThreadRow.Bubble(message, first = !groupedWithPrevious, last = !groupedWithNext)
+        val groupedWithPrevious = previous != null && previous.outgoing == message.outgoing &&
+            !previous.keyChangeNote && day == previousDay
+        val groupedWithNext = next != null && next.outgoing == message.outgoing &&
+            !next.keyChangeNote && dayOf(next.sentAt) == day
+        rows += if (message.keyChangeNote) ThreadRow.KeyChanged(message.key) else ThreadRow.Bubble(message, first = !groupedWithPrevious, last = !groupedWithNext)
     }
     if (typing) rows += ThreadRow.Typing
     return rows
@@ -424,8 +471,8 @@ private fun ConnectingBanner() {
 }
 
 @Composable
-private fun DateSeparator(label: String, modifier: Modifier) {
-    Box(modifier = modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+private fun DateSeparator(label: String) {
+    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
         Text(
             label,
             color = TextMuted,
@@ -436,6 +483,34 @@ private fun DateSeparator(label: String, modifier: Modifier) {
                 .background(Surface, CircleShape)
                 .padding(horizontal = 12.dp, vertical = 4.dp),
         )
+    }
+}
+
+private fun encryptedText(contactName: String) =
+    "Messages are end-to-end encrypted. Only you and $contactName can read them. Tap to check the security code."
+
+/** A note about encryption in the thread. A tap opens the security code, which is how the two people can check it. */
+@Composable
+private fun ThreadNote(text: String, onClick: () -> Unit) {
+    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+        Row(
+            modifier = Modifier
+                .widthIn(max = 320.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(PrimarySoft)
+                .pressable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Lock, contentDescription = null, tint = Primary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text,
+                color = TextPrimary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+            )
+        }
     }
 }
 
@@ -465,8 +540,10 @@ private fun bubbleShape(outgoing: Boolean, first: Boolean, last: Boolean): Round
 }
 
 /**
- * One bubble with its reactions under it. Messages that arrived just now animate in; older ones do not.
- * Long press opens the reaction picker. A double tap adds a heart.
+ * One bubble with its reactions under it. It hugs its text, up to [maxBubble]. Nothing in the row changes size
+ * when a message goes from pending to sent: the options button is laid out in every state, and every status icon
+ * is the same size. The buttons sit on the inner side of the bubble and an outgoing bubble is measured last, so it
+ * can never cover them. Long press opens the reaction picker. A double tap adds a heart.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -474,160 +551,153 @@ private fun BubbleRow(
     message: MessagePreview,
     first: Boolean,
     last: Boolean,
+    maxBubble: Dp,
     reactable: Boolean,
     canReply: Boolean,
     quote: String?,
-    modifier: Modifier,
-    onReply: () -> Unit,
     onRetry: () -> Unit,
     onOpenReactions: () -> Unit,
     onQuickReact: () -> Unit,
     onToggleReaction: (String) -> Unit,
 ) {
-    // Your own sends animate once, while pending. Their saved copy swaps in without animating again.
-    val fresh = message.id < 0 || (!message.outgoing && message.sentAt > 0 && System.currentTimeMillis() - message.sentAt < FRESH_MS)
-    val visibleState = remember(message.id) { MutableTransitionState(!fresh).apply { targetState = true } }
     val outgoing = message.outgoing
     val interaction = remember { MutableInteractionSource() }
-    var menuOpen by remember(message.id) { mutableStateOf(false) }
 
-    AnimatedVisibility(
-        visibleState = visibleState,
-        modifier = modifier,
-        enter = fadeIn(tween(Motion.BASE_MS)) +
-            slideInVertically(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it / 3 } +
-            scaleIn(Motion.pop(), initialScale = 0.92f),
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = if (first) 8.dp else 2.dp),
+        horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(top = if (first) 8.dp else 2.dp)) {
-            val maxBubble = maxWidth * 0.78f
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
+        ) {
+            if (outgoing && message.failed) {
+                IconButton(
+                    onClick = onRetry,
+                    modifier = Modifier.size(40.dp),
+                    colors = IconButtonDefaults.iconButtonColors(contentColor = Error),
+                ) { Icon(Icons.Filled.Refresh, contentDescription = "Retry sending") }
+            } else if (outgoing && reactable) {
+                MessageOptionsButton(enabled = canReply, onClick = onOpenReactions)
+            }
             Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = if (outgoing) Alignment.End else Alignment.Start,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
-                ) {
-                    if (outgoing && message.failed) {
-                        IconButton(
-                            onClick = onRetry,
-                            modifier = Modifier.size(40.dp),
-                            colors = IconButtonDefaults.iconButtonColors(contentColor = Error),
-                        ) { Icon(Icons.Filled.Refresh, contentDescription = "Retry sending") }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .widthIn(max = maxBubble)
-                            .clip(bubbleShape(outgoing, first, last))
-                            .background(if (outgoing) Primary else Surface)
-                            .combinedClickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                onClick = {},
-                                onLongClick = if (reactable) onOpenReactions else null,
-                                onDoubleClick = if (reactable) onQuickReact else null,
-                            )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalAlignment = Alignment.End,
-                    ) {
-                        if (quote != null) {
-                            // The message this one answers, quoted above the text.
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (outgoing) Background.copy(alpha = 0.18f) else Background)
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    quote,
-                                    color = if (outgoing) Background.copy(alpha = 0.9f) else TextMuted,
-                                    fontSize = 13.sp,
-                                    lineHeight = 18.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                        }
-                        Text(
-                            message.text,
-                            color = if (outgoing) Background else TextPrimary,
-                            fontSize = 16.sp,
-                            lineHeight = 22.sp,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                message.time,
-                                color = if (outgoing) Background.copy(alpha = 0.8f) else TextMuted,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
-                            )
-                            if (outgoing) {
-                                Spacer(Modifier.width(4.dp))
-                                when {
-                                    message.failed -> Icon(
-                                        Icons.Filled.ErrorIcon,
-                                        contentDescription = "Failed",
-                                        tint = Error,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    message.read -> Icon(
-                                        Icons.Filled.DoneAll,
-                                        contentDescription = "Read",
-                                        tint = Success,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    else -> Icon(
-                                        Icons.Filled.DoneAll,
-                                        contentDescription = "Sent",
-                                        tint = Background,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (canReply) {
-                        // The options button sits at the end of the bubble. Reply is the only option for now.
-                        Box {
-                            IconButton(onClick = { menuOpen = true }, modifier = Modifier.size(32.dp)) {
-                                Icon(
-                                    Icons.Filled.MoreVert,
-                                    contentDescription = "Message options",
-                                    tint = TextPrimary,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            }
-                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Reply") },
-                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null) },
-                                    onClick = {
-                                        menuOpen = false
-                                        onReply()
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-                if (message.reactions.isNotEmpty()) {
-                    ReactionChips(
-                        reactions = message.reactions,
-                        enabled = reactable,
-                        onToggle = onToggleReaction,
+                modifier = Modifier
+                    .widthIn(max = maxBubble)
+                    .width(IntrinsicSize.Max)
+                    .clip(bubbleShape(outgoing, first, last))
+                    .background(if (outgoing) Primary else Surface)
+                    .combinedClickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        onClick = {},
+                        onLongClick = if (canReply) onOpenReactions else null,
+                        onDoubleClick = if (canReply) onQuickReact else null,
                     )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.Start,
+            ) {
+                if (quote != null) {
+                    // The message this one answers, quoted above the text.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (outgoing) Background.copy(alpha = 0.18f) else Background)
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            quote,
+                            color = if (outgoing) Background.copy(alpha = 0.9f) else TextMuted,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
+                Text(
+                    message.text,
+                    color = if (outgoing) Background else TextPrimary,
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                )
+                Row(modifier = Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        message.time,
+                        color = if (outgoing) Background.copy(alpha = 0.8f) else TextMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
+                    if (outgoing) {
+                        Spacer(Modifier.width(4.dp))
+                        // The space is always taken. It stays blank until the server has the message, so a tick
+                        // only ever means "sent". The clock appears only when there is no connection.
+                        when {
+                            message.failed -> Icon(
+                                Icons.Filled.ErrorIcon,
+                                contentDescription = "Failed",
+                                tint = Error,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            message.waiting -> Icon(
+                                Icons.Outlined.Schedule,
+                                contentDescription = "Waiting for connection",
+                                tint = Background,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            message.read -> Icon(
+                                Icons.Filled.DoneAll,
+                                contentDescription = "Read",
+                                tint = Success,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            message.id < 0 -> Spacer(Modifier.size(16.dp))
+                            else -> SentTick()
+                        }
+                    }
                 }
             }
+            if (!outgoing && reactable) MessageOptionsButton(enabled = canReply, onClick = onOpenReactions)
         }
+        if (message.reactions.isNotEmpty()) {
+            ReactionChips(
+                reactions = message.reactions,
+                enabled = canReply,
+                onToggle = onToggleReaction,
+            )
+        }
+    }
+}
+
+/** Opens the message actions sheet (reply and reactions). Faded until the message can be replied to. */
+@Composable
+private fun MessageOptionsButton(enabled: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(32.dp)) {
+        Icon(
+            Icons.Filled.MoreVert,
+            contentDescription = "Message options",
+            tint = TextMuted.copy(alpha = if (enabled) 1f else 0.3f),
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+/** One thin tick: the server has the message. Drawn here because the Material tick is too heavy at this size. */
+@Composable
+private fun SentTick() {
+    Canvas(modifier = Modifier.size(16.dp).semantics { contentDescription = "Sent" }) {
+        val corner = Offset(size.width * 0.40f, size.height * 0.72f)
+        val stroke = 1.25.dp.toPx()
+        val color = Background.copy(alpha = 0.8f)
+        drawLine(color, Offset(size.width * 0.18f, size.height * 0.50f), corner, stroke, StrokeCap.Round)
+        drawLine(color, corner, Offset(size.width * 0.84f, size.height * 0.28f), stroke, StrokeCap.Round)
     }
 }
 
 /** Shown above the composer while replying. The cross clears it, so the next message is a normal one. */
 @Composable
-private fun ReplyBar(text: String, onCancel: () -> Unit) {
+private fun ReplyBar(title: String, text: String, onCancel: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -637,8 +707,23 @@ private fun ReplyBar(text: String, onCancel: () -> Unit) {
             .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Icon(
+            Icons.AutoMirrored.Outlined.Reply,
+            contentDescription = null,
+            tint = Primary,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text("Replying", color = Primary, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                title,
+                color = Primary,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 text,
                 color = TextMuted,
@@ -712,9 +797,9 @@ private fun ReactionChipView(chip: ReactionChip, enabled: Boolean, onClick: () -
 
 /** Three dots that rise in turn, the way messaging apps show someone is typing. */
 @Composable
-private fun TypingBubble(modifier: Modifier) {
+private fun TypingBubble() {
     val transition = rememberInfiniteTransition(label = "typing")
-    Row(modifier = modifier.fillMaxWidth().padding(top = 8.dp)) {
+    Row(modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
         Row(
             modifier = Modifier
                 .clip(bubbleShape(outgoing = false, first = true, last = true))
@@ -770,7 +855,7 @@ private fun LoadingBubbles() {
 }
 
 @Composable
-private fun EmptyThread(initials: String, name: String) {
+private fun EmptyThread(initials: String, name: String, encrypted: Boolean, onOpenSecurity: () -> Unit) {
     Column(
         modifier = Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -787,61 +872,90 @@ private fun EmptyThread(initials: String, name: String) {
             lineHeight = 24.sp,
             textAlign = TextAlign.Center,
         )
+        if (encrypted) {
+            Spacer(Modifier.height(8.dp))
+            ThreadNote(encryptedText(name), onOpenSecurity)
+        }
     }
 }
 
+/** One full-width pill. The send button sits inside it and appears only when there is something to send. */
 @Composable
-private fun Composer(value: String, onValueChange: (String) -> Unit, onSend: () -> Unit) {
+private fun Composer(onTyping: () -> Unit, onSend: (String) -> Unit) {
+    // The draft lives here, so a keystroke redraws only the composer and not the whole thread.
+    var value by remember { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    fun submit() {
+        val text = value.trim()
+        if (text.isEmpty()) return
+        onSend(text)
+        value = ""
+        // Sending keeps the keyboard open and the cursor in the field, ready for the next message.
+        focus.requestFocus()
+    }
     val canSend = value.isNotBlank()
-    // The send button lights up as soon as there is something to send.
-    val sendColor by animateColorAsState(
-        targetValue = if (canSend) Primary else Surface,
+    var focused by remember { mutableStateOf(false) }
+    val borderColor by animateColorAsState(
+        targetValue = if (focused) Primary else Border,
         animationSpec = tween(Motion.FAST_MS),
-        label = "send-color",
-    )
-    val iconColor by animateColorAsState(
-        targetValue = if (canSend) Background else TextMuted,
-        animationSpec = tween(Motion.FAST_MS),
-        label = "send-icon",
+        label = "composer-border",
     )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(Surface)
+            .border(1.dp, borderColor, RoundedCornerShape(24.dp)),
         verticalAlignment = Alignment.Bottom,
     ) {
-        OutlinedTextField(
+        BasicTextField(
             value = value,
-            onValueChange = onValueChange,
-            maxLines = 4,
-            placeholder = { Text("Message", color = TextMuted) },
-            shape = RoundedCornerShape(24.dp),
+            onValueChange = {
+                value = it
+                if (it.isNotBlank()) onTyping()
+            },
+            maxLines = 5,
+            textStyle = TextStyle(color = TextPrimary, fontSize = 16.sp, lineHeight = 24.sp),
+            cursorBrush = SolidColor(Primary),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { onSend() }),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Primary,
-                unfocusedBorderColor = Border,
-                focusedContainerColor = Background,
-                unfocusedContainerColor = Background,
-                cursorColor = Primary,
-            ),
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(8.dp))
-        Box(
+            keyboardActions = KeyboardActions(onSend = { submit() }),
             modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(sendColor)
-                .pressable(enabled = canSend, onClick = onSend),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                Icons.AutoMirrored.Filled.Send,
-                contentDescription = "Send",
-                tint = iconColor,
-                modifier = Modifier.size(22.dp),
-            )
+                .weight(1f)
+                .focusRequester(focus)
+                .onFocusChanged { focused = it.isFocused },
+            decorationBox = { field ->
+                Box(modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp)) {
+                    if (value.isEmpty()) Text("Message", color = TextMuted, fontSize = 16.sp, lineHeight = 24.sp)
+                    field()
+                }
+            },
+        )
+        // The button's space is kept while it is hidden, so the text never re-wraps when it appears.
+        Box(modifier = Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            // Named in full: inside a Row the plain name picks the RowScope version, which also changes width.
+            androidx.compose.animation.AnimatedVisibility(
+                visible = canSend,
+                enter = scaleIn(Motion.pop(), initialScale = 0.6f) + fadeIn(tween(Motion.FAST_MS)),
+                exit = scaleOut(tween(Motion.FAST_MS), targetScale = 0.6f) + fadeOut(tween(Motion.FAST_MS)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(Primary)
+                        .pressable(enabled = canSend, onClick = { submit() }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Send",
+                        tint = Background,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
         }
     }
 }

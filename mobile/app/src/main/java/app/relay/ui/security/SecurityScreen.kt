@@ -42,8 +42,8 @@ import app.relay.ui.theme.Warning
 
 /**
  * Safety number for one contact. The two people compare the 60-digit code in person (or on a call that
- * they trust). A match means no one is between them. If the contact's key changes, the new code is shown
- * here and nothing is trusted until the user accepts it.
+ * they trust). A match means no one is between them. Checking is optional: a contact's new key is normally used
+ * at once, with a note in the chat. Only for a contact marked as verified must the user accept the new code first.
  */
 @Composable
 fun SecurityScreen(
@@ -140,9 +140,9 @@ private fun KeyChangedBlock(contactName: String, changedCode: String?, onAccept:
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            "This can happen when $contactName reinstalls Relay or gets a new phone. It can also mean someone " +
-                "is intercepting your chat. Compare the new code with $contactName before you accept it. Until " +
-                "you do, messages to them are held back.",
+            "This usually means $contactName reinstalled Relay or got a new phone. It can also mean someone is " +
+                "intercepting your chat. You verified $contactName before, so compare the new code with them. " +
+                "Until you accept it, you can read their messages but not send any.",
             color = TextMuted,
             fontSize = 14.sp,
             lineHeight = 20.sp,

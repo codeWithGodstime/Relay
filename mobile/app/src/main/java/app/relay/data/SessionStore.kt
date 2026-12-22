@@ -23,6 +23,11 @@ class SessionStore(context: Context) {
         get() = prefs.getString(KEY_NAME, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_NAME, value).apply()
 
+    /** The last conversation list from the server, as JSON. Lets the chats show at once when the app opens. */
+    var conversationsJson: String
+        get() = prefs.getString(KEY_CONVERSATIONS, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_CONVERSATIONS, value).apply()
+
     val isSignedIn: Boolean get() = phone.isNotEmpty() && password().isNotEmpty()
 
     fun saveCredentials(phone: String, password: String) {
@@ -47,5 +52,6 @@ class SessionStore(context: Context) {
         const val KEY_PHONE = "phone"
         const val KEY_NAME = "name"
         const val KEY_PASSWORD = "password"
+        const val KEY_CONVERSATIONS = "conversations"
     }
 }
