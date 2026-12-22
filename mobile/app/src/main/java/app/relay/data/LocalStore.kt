@@ -178,14 +178,19 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
         .use { cursor -> if (cursor.moveToFirst()) cursor.toMessage() else null }
 
     /**
-     * Puts this contact's failed messages back in the outbox, for example once their keys are published again. Returns
-     * the conversations they are in, so those threads can be read again.
+     * Puts failed messages back in the outbox: those of one contact, or all of them when [peerPhone] is null. Used when
+     * their keys are published again, and on each socket connect, since a missed key-change event is not sent again.
+     * Returns the conversations they are in, so those threads can be read again.
      */
     @Synchronized
-    fun requeueFailed(peerPhone: String): List<Long> {
+    fun requeueFailed(peerPhone: String? = null): List<Long> {
         val db = writableDatabase
-        val where = "peer_phone = ? AND state = ?"
-        val args = arrayOf(peerPhone, MessageState.FAILED.toString())
+        val where = if (peerPhone == null) "state = ?" else "peer_phone = ? AND state = ?"
+        val args = if (peerPhone == null) {
+            arrayOf(MessageState.FAILED.toString())
+        } else {
+            arrayOf(peerPhone, MessageState.FAILED.toString())
+        }
         val conversations = db.query("messages", arrayOf("conversation_id"), where, args, "conversation_id", null, null)
             .use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
         if (conversations.isNotEmpty()) {

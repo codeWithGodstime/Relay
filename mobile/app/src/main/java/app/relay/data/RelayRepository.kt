@@ -282,6 +282,17 @@ class RelayRepository(context: Context) {
 
     init {
         ioScope.launch { realtime.events.collect { if (it is RealtimeEvent.Resend) resends.trySend(it) } }
+        // A key-change event sent while this phone was offline is never sent again. Each connect therefore retries
+        // every failed message; one whose contact still has no keys simply fails again.
+        ioScope.launch {
+            realtime.events.collect { event ->
+                if (event !is RealtimeEvent.Connected) return@collect
+                insertScope.launch {
+                    store.requeueFailed().forEach { threadChanges.tryEmit(it) }
+                    kicks.trySend(Unit)
+                }
+            }
+        }
         ioScope.launch {
             val rebuiltAt = HashMap<String, Long>()
             for (request in resends) {

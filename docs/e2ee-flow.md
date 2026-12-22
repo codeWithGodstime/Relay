@@ -180,7 +180,8 @@ because history is only on phones. The other person's history is not touched.
   `register/` both do this when the key differs. The contact's phone drops the session built on the old key
   (`E2eeClient.forgetSession`), so the old shared session is never used again. Its messages that failed while the
   keys were missing go back in the outbox (`LocalStore.requeueFailed`), and the next send builds a session from the new
-  keys. The 409 check on send stays as a fallback for a missed event.
+  keys. The 409 check on send stays as a fallback for a missed event. The `identity` event is not stored for a phone that
+  is offline, so every socket connect also puts all failed messages back in the outbox.
 - **Verified contacts.** A contact the user verified keeps the verified key. Their new key waits until the user accepts it
   on the security screen. Accepting re-sends the messages that failed.
 
