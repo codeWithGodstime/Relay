@@ -8,8 +8,10 @@ Events (what the phone receives over the socket):
   chat.typing       someone started or stopped typing
   chat.conversation a conversation was created that includes this account
   chat.reaction     someone reacted to, or removed a reaction from, a message (carries the ciphertext)
+  chat.resend       a recipient could not decrypt a message this account sent; its phone encrypts it again
   chat.keys_low     this account's one-time pre-keys are running low
-  chat.revoked      this account was deleted or disabled; the socket closes (code 4401)
+  chat.revoked      this account was deleted, disabled or moved to another phone; the socket closes (code 4401)
+  chat.identity     a contact's identity key changed (new install or new phone); drop the session built on the old key
 """
 
 from asgiref.sync import async_to_sync
@@ -30,6 +32,18 @@ def publish(user_ids, event: dict) -> None:
         async_to_sync(layer.group_send)(user_group(user_id), event)
 
 
+def message_wire_id(delivery_id: int) -> int:
+    """
+    Messages and reactions are separate tables with their own counters, but the phone acks one number space.
+    Message deliveries take the even numbers and reaction deliveries the odd ones.
+    """
+    return delivery_id * 2
+
+
+def reaction_wire_id(delivery_id: int) -> int:
+    return delivery_id * 2 + 1
+
+
 def participant_ids(conversation: Conversation) -> list[int]:
     return list(conversation.participants.values_list("id", flat=True))
 
@@ -42,16 +56,32 @@ def notify_message(message) -> None:
             [delivery.recipient_id],
             {
                 "type": "chat.message",
-                "delivery_id": delivery.id,
+                "delivery_id": message_wire_id(delivery.id),
                 "conversation_id": message.conversation_id,
                 "message_id": message.id,
                 "sender_id": message.sender_id,
                 "sender_phone": message.sender.username,
                 "ciphertext": message.ciphertext,
+                "kind": message.kind,
                 "reply_to": message.reply_to,
                 "created_at": message.created_at.isoformat(),
             },
         )
+
+
+def resend_event(delivery) -> dict:
+    """What the sender's phone needs to encrypt one message again. `attempt` starts at 1."""
+    return {
+        "type": "resend",
+        "conversation_id": delivery.message.conversation_id,
+        "message_id": delivery.message_id,
+        "recipient_phone": delivery.recipient.username,
+        "attempt": delivery.resends,
+    }
+
+
+def notify_resend(delivery) -> None:
+    publish([delivery.message.sender_id], {**resend_event(delivery), "type": "chat.resend"})
 
 
 def notify_typing(conversation: Conversation, user, active: bool) -> None:
@@ -85,7 +115,7 @@ def notify_reaction(delivery, removed: bool) -> None:
         [delivery.recipient_id],
         {
             "type": "chat.reaction",
-            "delivery_id": delivery.id,
+            "delivery_id": reaction_wire_id(delivery.id),
             "conversation_id": delivery.conversation_id,
             "message_id": delivery.message_id,
             "user_id": delivery.user_id,
@@ -105,6 +135,21 @@ def notify_revoked(user_id: int) -> None:
     # Sign-in is checked only when the socket opens. Without this, a deleted or disabled account keeps
     # receiving messages on its open socket until the app restarts.
     publish([user_id], {"type": "chat.revoked"})
+
+
+def notify_identity_changed(user) -> None:
+    """
+    This account's identity key changed (a new install, or a move to a new phone). Everyone who shares a one-to-one
+    chat with it drops the session built on the old key, so the next message is built from the keys it has now.
+    The server cannot change a session on another phone, so it tells that phone to drop its copy.
+    """
+    peers = (
+        Conversation.participants.through.objects.filter(conversation__participants=user, conversation__is_group=False)
+        .exclude(user=user)
+        .values_list("user_id", flat=True)
+        .distinct()
+    )
+    publish(list(peers), {"type": "chat.identity", "phone": user.username})
 
 
 def set_typing(conversation: Conversation, user, active: bool) -> None:

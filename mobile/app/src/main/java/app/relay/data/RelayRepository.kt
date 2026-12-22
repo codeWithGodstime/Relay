@@ -5,7 +5,9 @@ import android.os.Build
 import app.relay.BuildConfig
 import app.relay.crypto.E2eeClient
 import app.relay.crypto.E2eeException
+import app.relay.crypto.Encrypted
 import app.relay.data.api.ApiConversation
+import app.relay.data.api.ApiMessage
 import app.relay.data.api.ApiException
 import app.relay.data.api.ApiUser
 import app.relay.data.api.RealtimeClient
@@ -18,6 +20,18 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** A contact call failed. The message is written for the user and can be shown as is. */
@@ -58,34 +72,8 @@ class RelayRepository(context: Context) {
     val myName: String get() = session.name
     val myPhone: String get() = session.phone
 
-    /**
-     * Signs in by checking the phone and password against `me/`. Stores them only on success. Then makes
-     * sure this phone's encryption keys are on the server. A failure there does not block sign-in.
-     */
-    fun signIn(phone: String, password: String): ApiUser {
-        val previousPhone = session.phone
-        val previousPassword = session.password()
-        session.saveCredentials(phone, password)
-        try {
-            val me = api.me()
-            // Another account used this phone before: its keys and history must not leak across.
-            if (previousPhone.isNotEmpty() && previousPhone != me.phone) wipeEncryption()
-            session.userId = me.id
-            session.name = me.name
-            session.phone = me.phone
-            runCatching { e2ee.syncKeys() }
-            runCatching { api.registerDevice(Build.MODEL) }
-            return me
-        } catch (e: Exception) {
-            // A failed attempt must not sign out the account already on this device.
-            if (previousPhone.isNotEmpty() && previousPassword.isNotEmpty()) {
-                session.saveCredentials(previousPhone, previousPassword)
-            } else {
-                session.clear()
-            }
-            throw e
-        }
-    }
+    /** True when this phone already holds the account for [phone], so Start can open it with no code. */
+    fun isSignedInAs(phone: String): Boolean = session.isSignedIn && session.phone == phone
 
     /**
      * Keeps this phone's pre-keys topped up. Call on app start and on a timer. Throws [ApiException]
@@ -107,8 +95,15 @@ class RelayRepository(context: Context) {
     /** Records that the user checked the safety number in person (or clears that record). */
     fun setVerified(peerPhone: String, verified: Boolean) = e2ee.setVerified(peerPhone, verified)
 
-    /** The user compared the new safety number and accepts the contact's new key. */
-    fun acceptKeyChange(peerPhone: String): Boolean = e2ee.acceptKeyChange(peerPhone)
+    /** The user accepts a verified contact's new key. Messages that contact asked for again can go out now. */
+    fun acceptKeyChange(peerPhone: String): Boolean {
+        val accepted = e2ee.acceptKeyChange(peerPhone)
+        if (accepted) {
+            peerKeysChanged(peerPhone) // a session with the accepted key; messages that failed go out again
+            realtime.reconnectNow() // the server repeats its open resend requests
+        }
+        return accepted
+    }
 
     /** Says whether [conversationId]'s other participants are typing. */
     fun typingNames(conversationId: Long): List<String> = api.typingNames(conversationId)
@@ -120,6 +115,7 @@ class RelayRepository(context: Context) {
     fun stopTyping(conversationId: Long) = api.stopTyping(conversationId)
 
     private fun wipeEncryption() {
+        session.conversationsJson = ""
         e2ee.wipe()
         store.wipe()
     }
@@ -130,10 +126,20 @@ class RelayRepository(context: Context) {
     /** Checks the sign-up code and returns the token that [register] needs. */
     fun verifyCode(phone: String, code: String): String = api.verifyCode(phone, code)
 
-    /** Creates the account with a verified [verificationToken], then signs in with it. */
+    /**
+     * Creates the account with a verified [verificationToken] and signs in with the user the server returns, with no
+     * second request. The keys are made here if sign-up has not made them already; the main screen publishes them.
+     */
     fun register(phone: String, name: String, password: String, verificationToken: String) {
-        api.register(phone, name, password, verificationToken)
-        signIn(phone, password)
+        val previousPhone = session.phone
+        val user = api.register(phone, name, password, verificationToken)
+        // Another account used this phone before: its keys and history must not leak across.
+        if (previousPhone.isNotEmpty() && previousPhone != user.phone) wipeEncryption()
+        session.saveCredentials(user.phone, password)
+        session.userId = user.id
+        session.name = user.name
+        session.phone = user.phone
+        e2ee.prepareKeys()
     }
 
     fun signOut() {
@@ -142,11 +148,12 @@ class RelayRepository(context: Context) {
     }
 
     /** The chats tab. Each preview is the newest message this phone has stored, so no request is needed for it. */
-    fun loadChats(conversations: List<ApiConversation>): List<ChatPreview> =
+    suspend fun loadChats(conversations: List<ApiConversation>): List<ChatPreview> = withContext(insertDispatcher) {
+        // Newest conversation first, by its newest stored message (or by creation when it has none).
         conversations.map { conversation ->
             val last = store.latestMessage(conversation.id)
             val others = conversation.others()
-            ChatPreview(
+            val chat = ChatPreview(
                 conversationId = conversation.id,
                 name = conversationName(conversation),
                 initials = initialsOf(conversationName(conversation)),
@@ -155,10 +162,13 @@ class RelayRepository(context: Context) {
                 unread = 0,
                 phone = if (conversation.isGroup) "" else others.firstOrNull()?.phone.orEmpty(),
             )
-        }
+            (last?.createdAtMs ?: epochMillis(conversation.createdAt)) to chat
+        }.sortedByDescending { it.first }.map { it.second }
+    }
 
     /** The newest message of [conversationId] as a chats-list preview, or null when this phone has none. */
-    fun latestPreview(conversationId: Long): MessagePreview? = store.latestMessage(conversationId)?.toPreview()
+    suspend fun latestPreview(conversationId: Long): MessagePreview? =
+        withContext(insertDispatcher) { store.latestMessage(conversationId)?.toPreview() }
 
     /** The signed-in user's saved contacts from the server. */
     fun loadContacts(): List<ContactPreview> = api.listContacts().map { it.toContactPreview() }
@@ -213,7 +223,15 @@ class RelayRepository(context: Context) {
     }
 
     /** Raw conversations for the chats tab and for finding an existing chat. */
-    fun loadConversations(): List<ApiConversation> = api.conversations()
+    fun loadConversations(): List<ApiConversation> {
+        val json = api.conversationsJson()
+        session.conversationsJson = json
+        return api.parseConversations(json)
+    }
+
+    /** The conversations as of the last load, from this phone. Empty when there is no copy. */
+    fun savedConversations(): List<ApiConversation> =
+        session.conversationsJson.takeIf { it.isNotEmpty() }?.let { api.parseConversations(it) }.orEmpty()
 
     /** Finds an existing 1:1 conversation with [phone], or starts one. */
     fun openDirect(phone: String, conversations: List<ApiConversation>): ChatPreview {
@@ -234,47 +252,250 @@ class RelayRepository(context: Context) {
     }
 
     /** Messages in one conversation, from this phone's store. Nothing is fetched from the server. */
-    fun loadMessages(conversationId: Long): List<MessagePreview> =
-        store.messages(conversationId).map { it.toPreview() }
+    suspend fun loadMessages(conversationId: Long): List<MessagePreview> = withContext(insertDispatcher) {
+        val reactions = store.reactionsIn(conversationId).groupBy { it.messageId }
+        store.messages(conversationId).map { it.toPreview(reactions[it.id].orEmpty()) }
+    }
+
+    // ---- Outbox ----------------------------------------------------------------------------
+
+    /** Hands out ids for messages that are typed but not numbered by the server yet. Negative and unique. */
+    private val localIds = AtomicLong(-System.currentTimeMillis())
+
+    fun newLocalId(): Long = localIds.getAndDecrement()
+
+    /** The scope for the outbox worker. It outlives every screen, so a message typed in a chat is still delivered after leaving it. */
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Inserts and reads of the thread share this one lane, in call order: quick sends keep their order and a read never overtakes an insert asked for before it. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val insertDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val insertScope = CoroutineScope(SupervisorJob() + insertDispatcher)
+
+    private val kicks = Channel<Unit>(Channel.CONFLATED)
+
+    /** The id of a conversation whose stored messages just changed (queued, sent, waiting, failed). */
+    val threadChanges = MutableSharedFlow<Long>(extraBufferCapacity = 64)
+
+    /** Messages other phones could not decrypt, to encrypt again one at a time. */
+    private val resends = Channel<RealtimeEvent.Resend>(Channel.UNLIMITED)
+
+    init {
+        ioScope.launch { realtime.events.collect { if (it is RealtimeEvent.Resend) resends.trySend(it) } }
+        // A key-change event sent while this phone was offline is never sent again. Each connect therefore retries
+        // every failed message; one whose contact still has no keys simply fails again.
+        ioScope.launch {
+            realtime.events.collect { event ->
+                if (event !is RealtimeEvent.Connected) return@collect
+                insertScope.launch {
+                    store.requeueFailed().forEach { threadChanges.tryEmit(it) }
+                    kicks.trySend(Unit)
+                }
+            }
+        }
+        ioScope.launch {
+            val rebuiltAt = HashMap<String, Long>()
+            for (request in resends) {
+                try {
+                    answerResend(request, rebuiltAt)
+                } catch (e: Exception) {
+                    // The request stays open on the server. It comes back on the next connect, and when the other
+                    // phone publishes its keys.
+                }
+            }
+        }
+        // One worker delivers the outbox. After a network problem it waits up to 5 s for a kick, then tries again.
+        ioScope.launch {
+            for (kick in kicks) {
+                var offline = deliverOutbox()
+                while (offline) {
+                    withTimeoutOrNull(RETRY_WAIT_MS) { kicks.receive() }
+                    offline = deliverOutbox()
+                }
+            }
+        }
+    }
 
     /**
-     * Encrypts [text] for [peerPhone], posts it, and stores the text locally, since this phone cannot
-     * decrypt its own ciphertext. Throws [E2eeException] or [ApiException] on failure.
+     * Stores a message typed on this phone (pending, at the end of its thread) and wakes the worker. Returns at once;
+     * the insert runs on the repository's own scope. [localId] comes from [newLocalId].
      */
-    fun send(conversationId: Long, peerPhone: String, text: String, replyTo: Long? = null): MessagePreview {
-        if (peerPhone.isEmpty()) throw E2eeException("Group chats are not end-to-end encrypted yet.")
-        val ciphertext = e2ee.encrypt(peerPhone, text)
-        val saved = try {
-            val fields = JSONObject().put("conversation_id", conversationId).put("ciphertext", ciphertext)
-            if (replyTo != null) fields.put("reply_to", replyTo)
-            api.messageFrom(realtime.request("send", fields).getJSONObject("message"))
-        } catch (e: RealtimeOffline) {
-            api.sendMessage(conversationId, ciphertext, replyTo) // no socket: the same send over REST
+    fun queueMessage(localId: Long, conversationId: Long, peerPhone: String, text: String, replyTo: Long?) {
+        insertScope.launch {
+            try {
+                store.putInOrder(
+                    StoredMessage(
+                        id = localId,
+                        conversationId = conversationId,
+                        senderId = myUserId,
+                        text = text,
+                        replyTo = replyTo,
+                        createdAtMs = System.currentTimeMillis(),
+                        localId = localId,
+                        state = MessageState.PENDING,
+                        peerPhone = peerPhone,
+                    ),
+                )
+            } catch (e: Exception) {
+                return@launch
+            }
+            threadChanges.tryEmit(conversationId)
+            kicks.trySend(Unit)
         }
-        val stored = StoredMessage(
-            id = saved.id,
-            conversationId = conversationId,
-            senderId = myUserId,
-            text = text,
-            replyTo = replyTo,
-            createdAtMs = epochMillis(saved.createdAt),
-        )
-        store.putMessage(stored)
-        return stored.toPreview()
     }
+
+    /** Tries a failed message again. */
+    fun retryMessage(localId: Long) {
+        insertScope.launch {
+            store.setState(localId, MessageState.PENDING)
+            kicks.trySend(Unit)
+        }
+    }
+
+    /** Wakes the worker, for example when the socket is back or the app opens. */
+    fun kickOutbox() {
+        kicks.trySend(Unit)
+    }
+
+    /**
+     * Sends unsent messages one by one, oldest first. Returns true when it stopped because the network is down
+     * (the rest stay waiting), false when the outbox is empty. Never throws.
+     */
+    private fun deliverOutbox(): Boolean {
+        try {
+            while (session.isSignedIn) {
+                val row = store.nextUnsent() ?: return false
+                try {
+                    val saved = transmit(row)
+                    store.markSent(row.id, saved.id)
+                } catch (e: RealtimeOffline) {
+                    store.setState(row.id, MessageState.WAITING)
+                    threadChanges.tryEmit(row.conversationId)
+                    return true
+                } catch (e: ApiException) {
+                    if (e.code == 0 || e.code >= 500) {
+                        store.setState(row.id, MessageState.WAITING)
+                        threadChanges.tryEmit(row.conversationId)
+                        return true
+                    }
+                    store.setState(row.id, MessageState.FAILED)
+                } catch (e: Exception) {
+                    store.setState(row.id, MessageState.FAILED)
+                }
+                threadChanges.tryEmit(row.conversationId)
+            }
+        } catch (e: Exception) {
+            // The worker must survive anything unexpected; the next kick tries again.
+        }
+        return false
+    }
+
+    /**
+     * Encrypts one unsent message and posts it, over the socket or over REST when it is closed. The local id goes
+     * along as `client_id`, so a resend after a lost answer does not store the message twice.
+     */
+    private fun transmit(row: StoredMessage): ApiMessage {
+        val peerPhone = row.peerPhone.orEmpty()
+        if (peerPhone.isEmpty()) throw E2eeException("Group chats are not end-to-end encrypted yet.")
+        val clientId = row.id.toString()
+        return sendEncrypted(peerPhone, row.text) { message ->
+            val fields = JSONObject()
+                .put("conversation_id", row.conversationId)
+                .put("ciphertext", message.ciphertext)
+                .put("recipient_identity_key", message.recipientKey)
+                .put("client_id", clientId)
+            if (row.replyTo != null) fields.put("reply_to", row.replyTo)
+            try {
+                api.messageFrom(realtime.request("send", fields).getJSONObject("message"))
+            } catch (e: RealtimeOffline) {
+                // No socket: the same send over REST.
+                api.sendMessage(row.conversationId, message.ciphertext, message.recipientKey, row.replyTo, clientId)
+            }
+        }
+    }
+
+    /**
+     * Encrypts [text] for [peerPhone] and hands it to [send]. The server answers 409 when the contact has moved to a
+     * new phone; then their new key is fetched and the text is encrypted and sent once more.
+     */
+    private fun <T> sendEncrypted(peerPhone: String, text: String, send: (Encrypted) -> T): T {
+        val result = try {
+            send(e2ee.encrypt(peerPhone, text))
+        } catch (e: ApiException) {
+            if (e.code != KEY_CHANGED) throw e
+            e2ee.rebuildSession(peerPhone)
+            send(e2ee.encrypt(peerPhone, text))
+        }
+        return result
+    }
+
+    /**
+     * Encrypts one sent message again for a phone that could not read it. Only this phone's own recent messages are
+     * sent again, so a dishonest server cannot use this to pull old history out of the phone. An empty ciphertext
+     * tells the other phone to stop waiting. [rebuiltAt] spares the other side's pre-keys when many are asked for.
+     */
+    private suspend fun answerResend(request: RealtimeEvent.Resend, rebuiltAt: MutableMap<String, Long>) {
+        var row = store.message(request.messageId)
+        var tries = 0
+        while (row == null && tries < 3) {
+            delay(1_000) // the request can arrive just before the outbox has saved the server's id
+            row = store.message(request.messageId)
+            tries++
+        }
+        val now = System.currentTimeMillis()
+        val fields = JSONObject()
+            .put("conversation_id", request.conversationId)
+            .put("message_id", request.messageId)
+        if (row == null || row.senderId != myUserId || row.conversationId != request.conversationId ||
+            now - row.createdAtMs > RESEND_MAX_AGE_MS
+        ) {
+            realtime.request("resend", fields.put("ciphertext", ""))
+            return
+        }
+        val phone = request.recipientPhone
+        if (request.attempt > 1 || now - (rebuiltAt[phone] ?: 0L) > REBUILD_INTERVAL_MS) {
+            e2ee.rebuildSession(phone)
+            rebuiltAt[phone] = now
+        }
+        sendEncrypted(phone, row.text) { message ->
+            fields.put("ciphertext", message.ciphertext).put("recipient_identity_key", message.recipientKey)
+            realtime.request("resend", fields)
+        }
+    }
+
+    /**
+     * A contact's identity key changed: they reinstalled or moved to a new phone, and published their keys again. Drop
+     * the session built on their old key, then send again what failed while their keys were missing.
+     */
+    fun peerKeysChanged(peerPhone: String) {
+        e2ee.forgetSession(peerPhone)
+        insertScope.launch {
+            store.requeueFailed(peerPhone).forEach { threadChanges.tryEmit(it) }
+            kicks.trySend(Unit)
+        }
+    }
+
+    /** Builds the Signal session with [peerPhone] ahead of the first message. A failure only makes the first send slower. */
+    fun prepareSession(peerPhone: String) = e2ee.prepareSession(peerPhone)
+
+    /** Makes this phone's encryption keys locally (no network), so sign-up does not wait for them later. */
+    fun prepareKeys() = e2ee.prepareKeys()
 
     /** Sets this phone's reaction on a message to [emoji], replacing an earlier one. One-to-one chats only. */
     fun react(conversationId: Long, peerPhone: String, messageId: Long, emoji: String) {
         if (peerPhone.isEmpty()) throw E2eeException("Reactions are only available in one-to-one chats.")
-        val ciphertext = e2ee.encrypt(peerPhone, emoji)
-        try {
-            val fields = JSONObject()
-                .put("conversation_id", conversationId)
-                .put("message_id", messageId)
-                .put("ciphertext", ciphertext)
-            realtime.request("react", fields)
-        } catch (e: RealtimeOffline) {
-            api.putReaction(conversationId, messageId, ciphertext) // no socket: the same change over REST
+        sendEncrypted(peerPhone, emoji) { message ->
+            try {
+                val fields = JSONObject()
+                    .put("conversation_id", conversationId)
+                    .put("message_id", messageId)
+                    .put("ciphertext", message.ciphertext)
+                    .put("recipient_identity_key", message.recipientKey)
+                realtime.request("react", fields)
+            } catch (e: RealtimeOffline) {
+                // No socket: the same change over REST.
+                api.putReaction(conversationId, messageId, message.ciphertext, message.recipientKey)
+            }
         }
         store.putReaction(StoredReaction(messageId = messageId, userId = myUserId, emoji = emoji, deliveryId = 0L))
     }
@@ -311,24 +532,72 @@ class RelayRepository(context: Context) {
         }
     }
 
+    /**
+     * The server's "key changed" event for a thread. It becomes a note, and every phone in the thread shows it. There is
+     * nothing to decrypt: the event carries no ciphertext.
+     */
+    private fun storeKeyChange(event: RealtimeEvent.Message): Boolean {
+        store.putInOrder(
+            StoredMessage(
+                id = event.messageId,
+                conversationId = event.conversationId,
+                senderId = if (event.senderId == myUserId) NOTE_SELF_SENDER else NOTE_SENDER,
+                text = "",
+                replyTo = null,
+                createdAtMs = epochMillis(event.createdAt),
+            ),
+        )
+        threadChanges.tryEmit(event.conversationId)
+        return true
+    }
+
+    /**
+     * A message this phone cannot decrypt (usually one encrypted for an earlier phone) is shown as a placeholder and
+     * not acked, and its sender is asked to encrypt it again. The new copy arrives as the same message id.
+     */
     private fun storeMessage(event: RealtimeEvent.Message): Boolean {
-        if (store.hasMessage(event.messageId)) return true
+        val existing = store.message(event.messageId)
+        if (existing != null && existing.state != MessageState.UNREADABLE) return true
+        if (event.kind == KEY_CHANGED_KIND) return storeKeyChange(event)
         val text = try {
             e2ee.decrypt(event.senderPhone, event.ciphertext)
         } catch (e: Exception) {
             null
-        } ?: UNREADABLE
-        store.putMessage(
-            StoredMessage(
-                id = event.messageId,
-                conversationId = event.conversationId,
-                senderId = event.senderId,
-                text = text,
-                replyTo = event.replyTo,
-                createdAtMs = epochMillis(event.createdAt),
-            ),
-        )
-        return true
+        }
+        if (existing == null) {
+            store.putInOrder(
+                StoredMessage(
+                    id = event.messageId,
+                    conversationId = event.conversationId,
+                    senderId = event.senderId,
+                    text = text ?: WAITING_FOR_SENDER,
+                    replyTo = event.replyTo,
+                    createdAtMs = epochMillis(event.createdAt),
+                    state = if (text == null) MessageState.UNREADABLE else MessageState.SENT,
+                ),
+            )
+        } else if (text != null) {
+            store.setText(event.messageId, text)
+        }
+        if (text != null) return true
+
+        threadChanges.tryEmit(event.conversationId)
+        // Not on this thread: it is the socket's own, and the answer arrives on it.
+        ioScope.launch {
+            try {
+                val fields = JSONObject()
+                    .put("conversation_id", event.conversationId)
+                    .put("message_id", event.messageId)
+                if (!realtime.request("retry", fields).getBoolean("accepted")) {
+                    store.setText(event.messageId, UNREADABLE)
+                    threadChanges.tryEmit(event.conversationId)
+                    realtime.request("ack", JSONObject().put("ids", JSONArray().put(event.deliveryId)))
+                }
+            } catch (e: Exception) {
+                // Not acked, so the server delivers it again on the next connect and this runs again.
+            }
+        }
+        return false
     }
 
     private fun storeReaction(event: RealtimeEvent.Reaction): Boolean {
@@ -350,9 +619,9 @@ class RelayRepository(context: Context) {
     /** The time shown beside a message in the chats list. */
     fun previewTime(epochMs: Long): String = timeLabel(epochMs)
 
-    private fun StoredMessage.toPreview(): MessagePreview {
+    private fun StoredMessage.toPreview(reactions: List<StoredReaction> = store.reactionsOn(id)): MessagePreview {
         // Each emoji once, with how many people picked it. This phone's own reaction is kept apart from the others.
-        val emojiByUser = store.reactionsOn(id).associate { it.userId to it.emoji }
+        val emojiByUser = reactions.associate { it.userId to it.emoji }
         val mine = emojiByUser[myUserId]
         val others = emojiByUser.filterKeys { it != myUserId }
         return MessagePreview(
@@ -361,11 +630,16 @@ class RelayRepository(context: Context) {
             outgoing = senderId == myUserId,
             time = timeLabel(createdAtMs),
             read = false,
+            failed = state == MessageState.FAILED,
+            waiting = state == MessageState.WAITING,
+            localId = localId,
             sentAt = createdAtMs,
             reactions = MessagePreview.chipsOf(others, mine),
             myReaction = mine,
             replyToId = replyTo,
             othersReactions = others,
+            keyChangeNote = senderId == NOTE_SENDER || senderId == NOTE_SELF_SENDER,
+            keyChangeSelf = senderId == NOTE_SELF_SENDER,
         )
     }
 
@@ -398,6 +672,14 @@ class RelayRepository(context: Context) {
 
     private companion object {
         const val UNREADABLE = "[Unreadable message]"
+        const val WAITING_FOR_SENDER = "Waiting for this message. It will show when the sender is online."
+
+        /** The server's answer when the ciphertext was made for a key the contact no longer uses. */
+        const val KEY_CHANGED = 409
+        const val KEY_CHANGED_KIND = "key_changed"
+        const val RESEND_MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
+        const val REBUILD_INTERVAL_MS = 60_000L
+        const val RETRY_WAIT_MS = 5_000L
         val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH)
         val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
 

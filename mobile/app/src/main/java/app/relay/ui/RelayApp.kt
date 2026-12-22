@@ -1,7 +1,10 @@
 package app.relay.ui
 
 import android.Manifest
+import android.net.ConnectivityManager
+import android.net.Network
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -27,11 +30,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import app.relay.crypto.E2eeException
 import app.relay.data.SecurityInfo
 import app.relay.data.api.RealtimeEvent
 import app.relay.ui.security.SecurityScreen
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.mutableStateMapOf
 import app.relay.data.ChatPreview
 import app.relay.data.ContactException
@@ -57,24 +65,24 @@ import app.relay.ui.contacts.ContactsScreen
 import app.relay.ui.contacts.ContactsState
 import app.relay.ui.conversation.ConversationScreen
 import app.relay.ui.conversation.ConversationState
-import app.relay.ui.onboarding.PasswordLoginScreen
 import app.relay.ui.onboarding.PhoneScreen
 import app.relay.ui.onboarding.ProfileSetupScreen
 import app.relay.ui.onboarding.SplashScreen
 import app.relay.ui.onboarding.VerifyCodeScreen
-import app.relay.ui.onboarding.WelcomeScreen
 import app.relay.ui.settings.SettingsScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Onboarding: Splash, Welcome, Phone, then either Verify and Profile (new accounts) or
- * Login (existing accounts). Then the main shell.
+ * Onboarding: Splash, then Phone (the start screen). A new number goes on to Verify and Profile.
+ * A number already set up on this phone goes straight to Main. Then the main shell.
  */
-private enum class Step { Splash, Welcome, Phone, Verify, Profile, Login, Main }
+private enum class Step { Splash, Phone, Verify, Profile, Main }
 
 /** Runs a blocking backend call off the main thread and returns its outcome. */
 private suspend fun <T> background(block: () -> T): Result<T> =
@@ -94,8 +102,8 @@ fun RelayApp() {
     val repo = remember { RelayRepository(context) }
     val scope = rememberCoroutineScope()
 
-    var step by remember { mutableStateOf(Step.Splash) }
-    var isNewAccount by remember { mutableStateOf(true) }
+    // A signed-in user goes straight to the chats, which show from the phone at once.
+    var step by remember { mutableStateOf(if (repo.isSignedIn) Step.Main else Step.Splash) }
     var phone by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -104,6 +112,19 @@ fun RelayApp() {
     var codeWrong by remember { mutableStateOf(false) }
     // True only after a new account is created, so the main shell asks for contacts access once.
     var freshAccount by remember { mutableStateOf(false) }
+
+    // The encryption keys are made while the user types their number, so sign-up does not wait for them.
+    LaunchedEffect(step) {
+        if (step == Step.Phone) background { repo.prepareKeys() }
+    }
+
+    // The phone's Back button does the same as "Back" on each step. Without this it would close the app.
+    BackHandler(enabled = step == Step.Verify || step == Step.Profile) {
+        step = when (step) {
+            Step.Profile -> Step.Verify
+            else -> Step.Phone
+        }
+    }
 
     // Steps slide forward and back, so onboarding feels like one flow rather than a set of pages.
     AnimatedContent(
@@ -123,25 +144,16 @@ fun RelayApp() {
     ) { current ->
     when (current) {
         Step.Splash -> SplashScreen(onDone = {
-            step = if (repo.isSignedIn) Step.Main else Step.Welcome
+            step = if (repo.isSignedIn) Step.Main else Step.Phone
         })
-        Step.Welcome -> WelcomeScreen(
-            onCreateAccount = {
-                isNewAccount = true
-                step = Step.Phone
-            },
-            onLogin = {
-                isNewAccount = false
-                step = Step.Phone
-            },
-        )
         Step.Phone -> PhoneScreen(
-            onBack = { step = Step.Welcome },
             sending = busy,
             onContinue = { e164 ->
                 phone = e164
                 error = null
-                if (isNewAccount) {
+                if (repo.isSignedInAs(e164)) {
+                    step = Step.Main
+                } else {
                     // Text the code first. The server refuses numbers that already have an account.
                     busy = true
                     scope.launch {
@@ -154,8 +166,6 @@ fun RelayApp() {
                             Toast.makeText(context, it.userMessage(), Toast.LENGTH_LONG).show()
                         }
                     }
-                } else {
-                    step = Step.Login
                 }
             },
         )
@@ -209,29 +219,13 @@ fun RelayApp() {
                 }
             },
         )
-        Step.Login -> PasswordLoginScreen(
-            phoneE164 = phone,
-            onBack = { step = Step.Phone },
-            signingIn = busy,
-            error = error,
-            onSignIn = { password ->
-                busy = true
-                error = null
-                scope.launch {
-                    val result = background { repo.signIn(phone, password) }
-                    busy = false
-                    result.onSuccess { step = Step.Main }
-                        .onFailure { error = it.userMessage() }
-                }
-            },
-        )
         Step.Main -> MainShell(
             repo = repo,
             freshAccount = freshAccount,
             onLogout = {
                 repo.signOut()
                 phone = ""
-                step = Step.Welcome
+                step = Step.Phone
             },
         )
     }
@@ -293,6 +287,43 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
         repo.realtime.connect()
         onDispose { repo.realtime.disconnect() }
     }
+
+    // A sleeping phone or a network change can kill the socket without telling the app. Check it as soon as the
+    // app is back in front, and as soon as any network appears, instead of waiting for a timer.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) repo.realtime.reconnectNow()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(Unit) {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = repo.realtime.reconnectNow()
+        }
+        runCatching { connectivity.registerDefaultNetworkCallback(callback) }
+        onDispose { runCatching { connectivity.unregisterNetworkCallback(callback) } }
+    }
+
+    // Chat previews come from the phone's store, newest chat first. A chat that is not in the list yet loads the list once.
+    suspend fun refreshPreviews() {
+        runCatching { repo.loadChats(conversations) }.onSuccess { if (it.isNotEmpty()) chats = it }
+    }
+    LaunchedEffect(Unit) {
+        repo.threadChanges.collect { id ->
+            val chat = chats.firstOrNull { it.conversationId == id }
+            if (chat == null) {
+                reloadKey++
+            } else {
+                runCatching { repo.latestPreview(id) }.getOrNull()?.let { latest ->
+                    chats = listOf(chat.copy(preview = latest.text, time = latest.time)) +
+                        chats.filterNot { it.conversationId == id }
+                }
+            }
+        }
+    }
     LaunchedEffect(Unit) {
         repo.realtime.events.collect { event ->
             when (event) {
@@ -302,7 +333,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                         reloadKey++ // a thread this list does not have yet: load the list once
                     } else {
                         // The socket has already stored the message (see RelayRepository.storeDelivery). Preview the newest stored one.
-                        background { repo.latestPreview(chat.conversationId) }.getOrNull()?.let { latest ->
+                        runCatching { repo.latestPreview(chat.conversationId) }.getOrNull()?.let { latest ->
                             val updated = chat.copy(preview = latest.text, time = latest.time)
                             chats = listOf(updated) + chats.filterNot { it.conversationId == chat.conversationId }
                         }
@@ -310,27 +341,50 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                 }
                 is RealtimeEvent.Conversation -> reloadKey++
                 // The socket is back after a drop: the chats list may have failed to load, so try once more.
-                is RealtimeEvent.Connected -> if (chatsState == ChatsState.Offline) reloadKey++
+                is RealtimeEvent.Connected -> {
+                    repo.kickOutbox() // messages that were waiting for the connection go out now
+                    if (chatsState == ChatsState.Offline) reloadKey++ else refreshPreviews()
+                }
                 is RealtimeEvent.KeysLow -> background { repo.maintainKeys() }
+                is RealtimeEvent.IdentityChanged -> background { repo.peerKeysChanged(event.phone) }
                 else -> Unit
             }
         }
     }
 
-    // Keeps this phone's encryption keys on the server. Checked when the app opens, and again whenever the
-    // server reports that the one-time pre-keys are running low (see the collector above).
+    // Messages left in the outbox (typed offline, or when the app was closed) go out as the shell opens.
+    LaunchedEffect(Unit) { repo.kickOutbox() }
+
+    // Keeps this phone's encryption keys on the server. They go first, because nobody can message this account
+    // until they are there: retried with a growing wait until it works. Then the phone model is recorded (a failure
+    // there is retried next launch). Pre-keys are topped up again when the server reports they are running low.
     LaunchedEffect(Unit) {
-        background { repo.registerDevice() } // records this phone model on the account; a failure is retried next launch
-        background { repo.maintainKeys() }
+        var wait = KEY_RETRY_FIRST_MS
+        while (background { repo.maintainKeys() }.isFailure) {
+            delay(wait)
+            wait = minOf(wait * 2, KEY_RETRY_MAX_MS)
+        }
+        background { repo.registerDevice() }
     }
 
     // Loads conversations and previews for the chats tab. A failure shows the offline banner and retries;
     // it never signs the user out, so the account on this device stays signed in.
     LaunchedEffect(reloadKey) {
+        if (conversations.isEmpty()) {
+            // Show the chats this phone already knows at once. The server's list replaces them when it arrives.
+            val saved = background { repo.savedConversations() }.getOrNull().orEmpty()
+            if (saved.isNotEmpty()) {
+                conversations = saved
+                runCatching { repo.loadChats(saved) }.onSuccess {
+                    chats = it
+                    chatsState = ChatsState.Populated
+                }
+            }
+        }
         background { repo.loadConversations() }
             .onSuccess { loaded ->
                 conversations = loaded
-                val previews = background { repo.loadChats(loaded) }
+                val previews = runCatching { repo.loadChats(loaded) }
                 previews.onSuccess { chats = it; chatsState = if (it.isEmpty()) ChatsState.Empty else ChatsState.Populated }
                     .onFailure { chatsState = ChatsState.Offline }
             }
@@ -369,7 +423,9 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
 
     val bottomBar: @Composable () -> Unit = { RelayBottomBar(selected = tab, onSelect = { selectTab(it) }) }
 
+    val focusManager = LocalFocusManager.current
     fun openConversation(chat: ChatPreview) {
+        focusManager.clearFocus() // otherwise the keyboard keeps typing into the search field behind the chat
         displayedChat = chat
         openChat = chat
     }
@@ -381,6 +437,15 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                 .onFailure { Toast.makeText(context, it.userMessage(), Toast.LENGTH_SHORT).show() }
         }
     }
+
+    // The phone's Back button closes the screen on top, then returns to Chats, and only then leaves the app.
+    // The last enabled handler wins.
+    BackHandler(enabled = tab != MainTab.Chats) { tab = MainTab.Chats }
+    BackHandler(enabled = addingContact) {
+        addingContact = false
+        addError = null
+    }
+    BackHandler(enabled = openChat != null) { openChat = null }
 
     // The overlays (a conversation, and adding a contact) slide in over the tabs. The tabs cross-fade.
     Box(modifier = Modifier.fillMaxSize()) {
@@ -448,6 +513,8 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
             exit = slideOutHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(Motion.BASE_MS)),
         ) {
             displayedChat?.let { chat ->
+                // A new key per chat: a different chat opened quickly never shows the previous thread.
+                key(chat.conversationId) {
                 ConversationHost(
                     repo = repo,
                     chat = chat,
@@ -455,9 +522,16 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                     onSent = { text ->
                         // Show our own latest text in the chats list at once. Nothing is fetched.
                         val now = repo.previewTime(System.currentTimeMillis())
-                        chats = chats.map { if (it.conversationId == chat.conversationId) it.copy(preview = text, time = now) else it }
+                        // That chat moves to the top, as it does when a message arrives. A brand-new chat is added by
+                        // the threadChanges collector above once the message is stored.
+                        val sent = chats.firstOrNull { it.conversationId == chat.conversationId }
+                        if (sent != null) {
+                            chats = listOf(sent.copy(preview = text, time = now)) +
+                                chats.filterNot { it.conversationId == chat.conversationId }
+                        }
                     },
                 )
+                }
             }
         }
 
@@ -497,8 +571,8 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
 }
 
 /**
- * One open conversation: loads messages, polls for new ones while open, and sends.
- * A failed send stays in the list with `failed = true` so the user can retry.
+ * One open conversation: reads the thread from the phone's store and re-reads it on every change. A sent message
+ * shows at once and is delivered by the repository's outbox. A failed send stays in the list so the user can retry.
  */
 @Composable
 private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: () -> Unit, onSent: (String) -> Unit) {
@@ -506,8 +580,6 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
     val context = LocalContext.current
     var state by remember { mutableStateOf(ConversationState.Loading) }
     var items by remember { mutableStateOf<List<MessagePreview>>(emptyList()) }
-    // Local ids are negative so they never clash with server ids.
-    var nextLocalId by remember { mutableLongStateOf(-1L) }
 
     // Who is typing, from real-time events. A name is dropped TYPING_TTL_MS after its last "typing" event.
     val typingUntil = remember { mutableStateMapOf<String, Long>() }
@@ -524,15 +596,20 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
     }
 
     // The thread is read from this phone's store. The socket stores every change first, then the screen re-reads.
+    // One read at a time: a slow older read must not land after a newer one and hide a message.
+    val refreshLock = remember { Mutex() }
     suspend fun refresh() {
-        background { repo.loadMessages(chat.conversationId) }
-            .onSuccess { server ->
-                // Keep unsent or failed local messages at the end.
-                val local = items.filter { it.id < 0 }
-                items = server + local
-                state = if (items.isEmpty()) ConversationState.Empty else ConversationState.Populated
-            }
-            .onFailure { state = ConversationState.Offline }
+        refreshLock.withLock {
+            runCatching { repo.loadMessages(chat.conversationId) }
+                .onSuccess { loaded ->
+                    // A message just typed is on screen before it is stored. Keep it until the stored row shows up.
+                    val storedKeys = loaded.map { it.key }.toSet()
+                    val justTyped = items.filter { it.id < 0 && it.key !in storedKeys }
+                    items = loaded + justTyped
+                    state = if (items.isEmpty()) ConversationState.Empty else ConversationState.Populated
+                }
+                .onFailure { state = ConversationState.Offline }
+        }
         reloadSecurity()
     }
 
@@ -555,21 +632,17 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         }
     }
 
-    fun attempt(localId: Long, text: String, replyTo: Long?) {
-        scope.launch {
-            background { repo.send(chat.conversationId, chat.phone, text, replyTo) }
-                .onSuccess { saved ->
-                    // Swap the pending bubble for the saved one in place. No re-fetch, so no duplicate and no second animation.
-                    items = items.map { m -> if (m.id == localId) saved else m }
-                    onSent(saved.text)
-                }
-                .onFailure {
-                    items = items.map { m -> if (m.id == localId) m.copy(failed = true) else m }
-                }
-        }
+    LaunchedEffect(chat.conversationId) { refresh() }
+
+    // Builds the Signal session while the chat opens, so the first message does not wait for the key bundle.
+    LaunchedEffect(chat.conversationId) {
+        if (chat.phone.isNotEmpty()) background { repo.prepareSession(chat.phone) }
     }
 
-    LaunchedEffect(chat.conversationId) { refresh() }
+    // The outbox changed a message of this chat (stored, sent, waiting, failed): read the thread again.
+    LaunchedEffect(chat.conversationId) {
+        repo.threadChanges.collect { id -> if (id == chat.conversationId) refresh() }
+    }
 
     // Live events for this chat. The socket has stored each one before it gets here, so the screen just re-reads.
     LaunchedEffect(chat.conversationId) {
@@ -581,7 +654,8 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
                     if (event.active) typingUntil[event.name] = System.currentTimeMillis() + TYPING_TTL_MS
                     else typingUntil.remove(event.name)
                 }
-                is RealtimeEvent.Conversation, is RealtimeEvent.Connected, is RealtimeEvent.KeysLow -> Unit
+                is RealtimeEvent.Conversation, is RealtimeEvent.Connected, is RealtimeEvent.KeysLow,
+                is RealtimeEvent.Resend, is RealtimeEvent.IdentityChanged -> Unit
             }
         }
     }
@@ -596,6 +670,7 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
     }
 
     if (showSecurity && chat.phone.isNotEmpty()) {
+        BackHandler { showSecurity = false }
         SecurityScreen(
             contactName = chat.name,
             info = security,
@@ -610,7 +685,7 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
                 scope.launch {
                     background { repo.acceptKeyChange(chat.phone) }
                     reloadSecurity()
-                    refresh() // messages held back for the new code can be read now
+                    refresh()
                 }
             },
         )
@@ -645,29 +720,35 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
             }
         },
         onSend = { text, replyTo ->
-            val localId = nextLocalId--
+            // The finished bubble shows now. The repository stores it and delivers it in the background.
+            val localId = repo.newLocalId()
+            val now = System.currentTimeMillis()
             items = items + MessagePreview(
                 id = localId,
                 text = text,
                 outgoing = true,
-                time = "Sending",
-                sentAt = System.currentTimeMillis(),
+                time = repo.previewTime(now),
+                sentAt = now,
                 replyToId = replyTo,
+                localId = localId,
             )
             if (state == ConversationState.Empty) state = ConversationState.Populated
+            onSent(text)
             lastTypingSentAt = 0L
             if (!repo.realtime.sendTyping(chat.conversationId, false)) {
                 scope.launch { background { repo.stopTyping(chat.conversationId) } }
             }
-            attempt(localId, text, replyTo)
+            repo.queueMessage(localId, chat.conversationId, chat.phone, text, replyTo)
         },
         onRetry = { message ->
-            items = items.map { m -> if (m.id == message.id) m.copy(failed = false) else m }
-            attempt(message.id, message.text, message.replyToId)
+            items = items.map { m -> if (m.key == message.key) m.copy(failed = false, waiting = false) else m }
+            repo.retryMessage(message.localId ?: message.id)
         },
     )
 }
 
+private const val KEY_RETRY_FIRST_MS = 2_000L
+private const val KEY_RETRY_MAX_MS = 30_000L
 private const val TYPING_TTL_MS = 6_000L
 private const val TYPING_SEND_INTERVAL_MS = 3_000L
 

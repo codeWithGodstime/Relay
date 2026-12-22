@@ -30,7 +30,7 @@ import java.util.UUID
  *  - `kyber/<id>`: the last-resort Kyber pre-key (private half).
  *  - `session/<name>:<device>`: a Double Ratchet session with one peer device.
  *  - `peer/<name>:<device>`: the identity key we trust for that peer (trust on first use).
- *  - `pending/<name>:<device>`: a different key a known peer presented. Waits for the user to accept it.
+ *  - `pending/<name>:<device>`: a different key a verified peer presented. Waits for the user to accept it.
  *  - `verified/<name>:<device>`: a copy of the key the user checked in person (safety number).
  *  - `kyber_used/<kyberId>/<signedId>/<base key>`: a Kyber use marker, to refuse a reused base key.
  *  - `next_prekey_id`: counter for new one-time pre-key ids.
@@ -54,7 +54,17 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
         prefs.edit()
             .putString(KEY_IDENTITY, encode(pair.serialize()))
             .putInt(KEY_REGISTRATION_ID, registrationId)
+            .putBoolean(KEY_IDENTITY_UNPUBLISHED, true)
             .apply()
+    }
+
+    /** True from the moment the identity is made until the server has it. Keys made early may meet an old account. */
+    @Synchronized
+    fun isIdentityUnpublished(): Boolean = prefs.getBoolean(KEY_IDENTITY_UNPUBLISHED, false)
+
+    @Synchronized
+    fun markIdentityPublished() {
+        prefs.edit().remove(KEY_IDENTITY_UNPUBLISHED).apply()
     }
 
     @Synchronized
@@ -82,23 +92,31 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
 
     // ---- Identity keys of peers (trust on first use) -------------------------------------
 
+    /**
+     * libsignal reports the key a peer is using now. It becomes the trusted key. The exception is a peer the user
+     * verified in person: their checked key stays until the user accepts the new one (see [acceptPendingIdentity]).
+     */
     @Synchronized
     override fun saveIdentity(address: SignalProtocolAddress, identityKey: IdentityKey): IdentityKeyStore.IdentityChange {
         val key = PEER_PREFIX + address.key()
-        val existing = prefs.getString(key, null)?.let { IdentityKey(decode(it)) }
-        prefs.edit().putString(key, encode(identityKey.serialize())).apply()
-        return if (existing == null || existing == identityKey) {
-            IdentityKeyStore.IdentityChange.NEW_OR_UNCHANGED
-        } else {
+        val encoded = encode(identityKey.serialize())
+        val verified = prefs.getString(VERIFIED_PREFIX + address.key(), null)
+        if (verified != null && verified != encoded) return IdentityKeyStore.IdentityChange.NEW_OR_UNCHANGED
+        val existing = prefs.getString(key, null)
+        val replaced = existing != null && existing != encoded
+        val editor = prefs.edit().putString(key, encoded).remove(PENDING_PREFIX + address.key())
+        editor.apply()
+        return if (replaced) {
             IdentityKeyStore.IdentityChange.REPLACED_EXISTING
+        } else {
+            IdentityKeyStore.IdentityChange.NEW_OR_UNCHANGED
         }
     }
 
     /**
-     * A peer's key is trusted if we have never seen one for that number, or it matches the one we saved.
-     * A different key is refused. It is kept as the peer's *pending* key, so the user can compare the new
-     * safety number and accept it on purpose (see [acceptPendingIdentity]). The app never accepts a new key
-     * by itself.
+     * A new key is normally accepted, because people change phones; the chat shows a note about it. A peer the
+     * user verified in person is different: their new key is kept as *pending* and nothing is sent to it until the
+     * user accepts it. Messages from it can still be read.
      */
     @Synchronized
     override fun isTrustedIdentity(
@@ -106,10 +124,11 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
         identityKey: IdentityKey,
         direction: IdentityKeyStore.Direction,
     ): Boolean {
-        val saved = prefs.getString(PEER_PREFIX + address.key(), null) ?: return true
-        if (IdentityKey(decode(saved)) == identityKey) return true
-        prefs.edit().putString(PENDING_PREFIX + address.key(), encode(identityKey.serialize())).apply()
-        return false
+        val verified = prefs.getString(VERIFIED_PREFIX + address.key(), null) ?: return true
+        val encoded = encode(identityKey.serialize())
+        if (verified == encoded) return true
+        prefs.edit().putString(PENDING_PREFIX + address.key(), encoded).apply()
+        return direction == IdentityKeyStore.Direction.RECEIVING
     }
 
     /** The new key a peer presented that we have not accepted yet, or null. */
@@ -123,8 +142,8 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
         prefs.getString(PEER_PREFIX + peerKey(phone), null)?.let { IdentityKey(decode(it)) }
 
     /**
-     * The user has compared the new safety number and accepts it. The pending key becomes the trusted key,
-     * and the old session is dropped, so the next message starts a fresh one with the new key.
+     * The user accepts a verified contact's new key. It becomes the trusted key, no longer marked as verified. A
+     * session with the old key is replaced at the next send (see [E2eeClient.encrypt]).
      */
     @Synchronized
     fun acceptPendingIdentity(phone: String): Boolean {
@@ -132,8 +151,8 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
         prefs.edit()
             .putString(PEER_PREFIX + peerKey(phone), pending)
             .remove(PENDING_PREFIX + peerKey(phone))
+            .remove(VERIFIED_PREFIX + peerKey(phone))
             .apply()
-        deleteSession(SignalProtocolAddress(phone, DEFAULT_DEVICE_ID))
         return true
     }
 
@@ -313,6 +332,7 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
     private companion object {
         const val KEY_IDENTITY = "identity"
         const val KEY_REGISTRATION_ID = "registration_id"
+        const val KEY_IDENTITY_UNPUBLISHED = "identity_unpublished"
         const val KEY_NEXT_PREKEY_ID = "next_prekey_id"
         const val PREKEY_PREFIX = "prekey/"
         const val SIGNED_PREFIX = "signed/"

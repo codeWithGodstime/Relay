@@ -69,6 +69,9 @@ class Message(models.Model):
     conversation = models.ForeignKey(Conversation, on_delete=models.CASCADE, related_name="messages")
     sender = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="messages")
     ciphertext = models.TextField()
+    # "message" is a text from a person. "key_changed" is an event with no ciphertext: a participant's identity key
+    # changed. Both people get it in the thread.
+    kind = models.CharField(max_length=16, default="message")
     reply_to = models.BigIntegerField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -78,10 +81,16 @@ class Message(models.Model):
 
 
 class MessageDelivery(models.Model):
-    """One recipient who has not acked this message yet. Acked rows are deleted; a message with none left is deleted."""
+    """
+    One recipient who has not acked this message yet. Acked rows are deleted; a message with none left is deleted.
+    `needs_resend` is set when the recipient's phone could not decrypt it (it was encrypted for an earlier phone).
+    The message then waits until the sender's phone encrypts it again. `resends` counts those requests.
+    """
 
     message = models.ForeignKey(Message, on_delete=models.CASCADE, related_name="deliveries")
     recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="message_deliveries")
+    needs_resend = models.BooleanField(default=False)
+    resends = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
         ordering = ["id"]

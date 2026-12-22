@@ -65,6 +65,18 @@ DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": BASE_DIR / "db.sqlite3",
+        # Take the write lock when a transaction starts. Otherwise two transactions that read and then write at the
+        # same time fail at once with "database is locked", which drops the phone's socket.
+        "OPTIONS": {"transaction_mode": "IMMEDIATE"},
+    }
+}
+
+# In-process cache. It remembers recent password checks, and sent-message ids so a resend is not
+# stored twice. A restart clears it.
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+        "OPTIONS": {"MAX_ENTRIES": 10000},
     }
 }
 

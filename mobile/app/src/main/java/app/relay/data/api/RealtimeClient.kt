@@ -3,6 +3,7 @@ package app.relay.data.api
 import android.util.Base64
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -19,6 +20,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
@@ -38,6 +40,8 @@ sealed class RealtimeEvent {
         val ciphertext: String = "",
         val replyTo: Long? = null,
         val createdAt: String = "",
+        /** "message", or "key_changed": a participant's identity key changed. Its ciphertext is empty. */
+        val kind: String = "message",
     ) : RealtimeEvent()
 
     /** [name] started (active) or stopped typing in [conversationId]. */
@@ -60,6 +64,23 @@ sealed class RealtimeEvent {
         val removed: Boolean,
     ) : RealtimeEvent()
 
+    /**
+     * [recipientPhone] could not decrypt [messageId], which this phone sent. Encrypt it again for their current key.
+     * [attempt] counts the requests for this message, from 1.
+     */
+    data class Resend(
+        val conversationId: Long,
+        val messageId: Long,
+        val recipientPhone: String,
+        val attempt: Int,
+    ) : RealtimeEvent()
+
+    /**
+     * [phone]'s identity key changed: they reinstalled or moved to a new phone. Any session built on the old key
+     * must go, and this phone's messages that failed while their keys were missing can be sent again.
+     */
+    data class IdentityChanged(val phone: String) : RealtimeEvent()
+
     /** The socket opened (or re-opened). The app can catch up on anything missed. */
     data object Connected : RealtimeEvent()
 
@@ -73,14 +94,16 @@ class RealtimeOffline : Exception("Not connected.")
 /**
  * One WebSocket to `/ws/chat/` for as long as the app is signed in. It carries everything live:
  *  - server to phone: pushed events (messages, reactions, typing, key stock, revoked sign-in);
- *  - phone to server: requests with an answer (send, react, unreact) and typing state.
+ *  - phone to server: requests with an answer (send, react, unreact, retry, resend) and typing state.
  * Nothing here polls. The socket authenticates once, when it opens (same Basic header as REST).
  *
- * It reconnects with a growing delay (2 s up to 30 s) until [disconnect] is called. On each open it asks for
+ * It reconnects with a growing delay (1 s up to 30 s) until [disconnect] is called, and at once on [reconnectNow]
+ * (the app came back to the front, or a network appeared). On each open it asks for
  * every pending delivery. A refused sign-in (4401) is not retried.
  *
  * A message or reaction is stored by [onDelivery] before it is shown and before it is acked. If storing fails,
- * nothing is acked and the server sends it again on the next connect.
+ * nothing is acked and the server sends it again on the next connect. The same goes for a message this phone
+ * cannot decrypt, while its sender is asked to encrypt it again.
  */
 class RealtimeClient(
     /** Full WebSocket URL, e.g. `wss://host/ws/chat/`. Comes from BuildConfig.WS_URL, set at build time. */
@@ -122,10 +145,64 @@ class RealtimeClient(
         open()
     }
 
+    /** The one pending reconnect timer. There is never more than one. */
+    private var reconnectJob: Job? = null
+
+    /** When the current socket opened, so a fresh link is not probed for nothing. */
+    @Volatile
+    private var openedAt = 0L
+
+    /**
+     * Call when the app returns to the front or a network appears. A closed socket (or one waiting out its backoff)
+     * reopens at once. An open one may be dead without telling us (sleep, network change), so it is probed with a
+     * `resume`; with no answer it is dropped and a new one opens at once. The resume also fetches anything missed.
+     */
+    fun reconnectNow() {
+        val probed: WebSocket
+        synchronized(this) {
+            if (!wanted) return
+            if (!connected) {
+                reopen()
+                return
+            }
+            if (System.currentTimeMillis() - openedAt < FRESH_LINK_MS) return
+            probed = socket ?: return
+        }
+        scope.launch {
+            try {
+                request("resume", JSONObject(), PROBE_TIMEOUT_MS)
+            } catch (e: RealtimeOffline) {
+                dropAndReopen(probed)
+            } catch (e: ApiException) {
+                if (e.code == 0) dropAndReopen(probed)
+            }
+        }
+    }
+
+    /** Drops [dead] if it is still the current socket and opens a new one now. */
+    private fun dropAndReopen(dead: WebSocket) = synchronized(this) {
+        if (socket === dead && wanted) reopen()
+    }
+
+    /** Cancels the current socket and any timer, resets the backoff, and opens a new socket. Holds the lock. */
+    private fun reopen() {
+        reconnectJob?.cancel()
+        reconnectJob = null
+        backoffMs = MIN_BACKOFF_MS
+        val old = socket
+        socket = null
+        connected = false
+        failPending()
+        old?.cancel() // its late callbacks are ignored: it is no longer the current socket
+        open()
+    }
+
     @Synchronized
     fun disconnect() {
         wanted = false
         connected = false
+        reconnectJob?.cancel()
+        reconnectJob = null
         socket?.close(NORMAL_CLOSURE, "signed out")
         socket = null
         pending.values.forEach { it.completeExceptionally(RealtimeOffline()) }
@@ -161,6 +238,9 @@ class RealtimeClient(
                 future.get(timeoutMs, TimeUnit.MILLISECONDS)
             } catch (e: TimeoutException) {
                 throw ApiException(0, "Can't reach Relay. Check your connection.")
+            } catch (e: ExecutionException) {
+                // The socket dropped while waiting. The future wraps the reason, and callers expect it unwrapped.
+                throw e.cause ?: RealtimeOffline()
             }
             Log.d(TAG, "$type answered in ${(System.nanoTime() - startedAt) / 1_000_000} ms")
             if (answer.optString("type") == "error") {
@@ -183,19 +263,38 @@ class RealtimeClient(
         socket = client.newWebSocket(request, listener)
     }
 
+    @Synchronized
     private fun scheduleReconnect() {
-        if (!wanted) return
+        if (!wanted || reconnectJob?.isActive == true) return
         val wait = backoffMs
         backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
-        scope.launch {
+        reconnectJob = scope.launch {
             delay(wait)
-            synchronized(this@RealtimeClient) { if (wanted && !connected) open() }
+            synchronized(this@RealtimeClient) {
+                reconnectJob = null // before open(), so a quick failure can schedule the next try
+                if (wanted && !connected && socket == null) open()
+            }
         }
+    }
+
+    /**
+     * Marks [webSocket] as gone if it is the current one and says so. A late callback from an older socket
+     * returns false and must be ignored, so it cannot mark the new socket as down.
+     */
+    private fun markDown(webSocket: WebSocket): Boolean = synchronized(this) {
+        if (webSocket !== socket) return false
+        socket = null
+        connected = false
+        true
     }
 
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            connected = true
+            synchronized(this@RealtimeClient) {
+                if (webSocket !== socket) return
+                connected = true
+                openedAt = System.currentTimeMillis()
+            }
             backoffMs = MIN_BACKOFF_MS
             // Ask for everything this phone has not stored yet. The server answers with ordinary delivery events.
             webSocket.send(JSONObject().put("type", "resume").put("id", "resume").toString())
@@ -203,6 +302,7 @@ class RealtimeClient(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            if (webSocket !== socket) return
             val json = try {
                 JSONObject(text)
             } catch (e: Exception) {
@@ -234,14 +334,14 @@ class RealtimeClient(
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            connected = false
+            if (!markDown(webSocket)) return
             failPending()
             // 4401 means the account is not signed in any more. Retrying cannot help until the user signs in again.
             if (code != UNAUTHORIZED) scheduleReconnect()
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-            connected = false
+            if (!markDown(webSocket)) return
             failPending()
             if (response?.code != 401 && response?.code != 403) scheduleReconnect()
         }
@@ -263,6 +363,7 @@ class RealtimeClient(
                 ciphertext = json.getString("ciphertext"),
                 replyTo = if (json.isNull("reply_to")) null else json.getLong("reply_to"),
                 createdAt = json.getString("created_at"),
+                kind = json.optString("kind", "message"),
             )
             "typing" -> RealtimeEvent.Typing(
                 json.getLong("conversation_id"),
@@ -280,7 +381,14 @@ class RealtimeClient(
                 ciphertext = json.optString("ciphertext", ""),
                 removed = json.optBoolean("removed", false),
             )
+            "resend" -> RealtimeEvent.Resend(
+                conversationId = json.getLong("conversation_id"),
+                messageId = json.getLong("message_id"),
+                recipientPhone = json.getString("recipient_phone"),
+                attempt = json.getInt("attempt"),
+            )
             "keys_low" -> RealtimeEvent.KeysLow
+            "identity" -> RealtimeEvent.IdentityChanged(json.getString("phone"))
             else -> null // ready, pong: nothing for the screens to do
         }
     } catch (e: Exception) {
@@ -290,9 +398,11 @@ class RealtimeClient(
     private companion object {
         const val NORMAL_CLOSURE = 1000
         const val UNAUTHORIZED = 4401
-        const val MIN_BACKOFF_MS = 2_000L
+        const val MIN_BACKOFF_MS = 1_000L
         const val MAX_BACKOFF_MS = 30_000L
         const val REQUEST_TIMEOUT_MS = 8_000L
+        const val PROBE_TIMEOUT_MS = 3_000L
+        const val FRESH_LINK_MS = 3_000L
         const val TAG = "RelayRealtime"
     }
 }

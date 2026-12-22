@@ -44,6 +44,7 @@ Backend (run from `backend/`, Windows venv at `.venv`):
 - `chat/phone.py`: the only place phone numbers are normalized to `+234` form.
 - Server stores libsignal ciphertext only (`Message.ciphertext`). It does not parse message content.
 - API is under `/api/`. Basic auth on every endpoint except `register/`, `otp/request/` and `otp/verify/`.
+- Registering a number that already has an account moves it to the new phone: the user, chats and contacts stay, the password and keys are replaced. See `docs/e2ee-flow.md` section 6d before changing key or resend code.
 - Signup verification: `otp/request/` texts a 6-digit code (stored as an HMAC in `PhoneVerification`, 5 min, 5 tries, 30 s resend wait). `otp/verify/` returns a signed `verification_token`, which `register/` requires. `chat/otp.py` has the logic. Locally the code prints to the runserver console. Production has no SMS sender yet, so signup fails there until one is added.
 
 ## Product

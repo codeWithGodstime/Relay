@@ -1,6 +1,7 @@
 package app.relay.crypto
 
 import android.content.Context
+import android.util.Base64
 import app.relay.data.MessageEnvelope
 import app.relay.data.api.ApiBundle
 import app.relay.data.api.ApiIdentityUpload
@@ -35,6 +36,12 @@ import java.nio.charset.StandardCharsets
 class E2eeException(message: String) : Exception(message)
 
 /**
+ * One encrypted text. [recipientKey] is the identity key it was made for (base64). The server compares it with the
+ * recipient's current key and refuses the message when they have moved to a new phone.
+ */
+data class Encrypted(val ciphertext: String, val recipientKey: String)
+
+/**
  * Signal Protocol for 1:1 chats, built on libsignal. The server relays and stores ciphertext only.
  *
  * Every public method runs under one lock. A session is read, advanced and saved in several steps,
@@ -65,13 +72,15 @@ class E2eeClient(context: Context, private val api: RelayApi) {
      * on app start, and on a timer.
      */
     fun syncKeys(): Unit = synchronized(keysLock) {
-        // A new local identity must always be published. The server may still hold the keys of a
-        // previous install, and senders would be handed pre-keys this phone can no longer open.
+        // A local identity the server has not seen must always be published. Keys made early (during sign-up)
+        // may be followed by a login to an old account, whose old keys on the server this phone can no longer
+        // open: senders would be handed pre-keys it cannot read.
         val created = !store.hasIdentity()
         if (created) createIdentity()
         var status = api.keyStatus()
-        if (created || !status.identityUploaded) {
+        if (created || store.isIdentityUnpublished() || !status.identityUploaded) {
             publishIdentity()
+            store.markIdentityPublished()
             status = api.keyStatus() // the server has dropped the old one-time keys; read the fresh count
         }
         rotateSignedPreKeyIfDue(status)
@@ -83,22 +92,68 @@ class E2eeClient(context: Context, private val api: RelayApi) {
     }
 
     /**
-     * Encrypts [plaintext] for the account with [peerPhone]. The first message of a session fetches the
-     * peer's bundle and builds the session (X3DH + PQXDH). Later messages use the ratchet. Returns the
-     * envelope string to store on the server.
+     * Makes the keys on this phone without touching the network, so sign-up can do it while the user types.
+     * Nothing is published here: [syncKeys] does that later, because the identity is marked unpublished.
      */
-    fun encrypt(peerPhone: String, plaintext: String): String {
+    fun prepareKeys(): Unit = synchronized(keysLock) {
+        if (!store.hasIdentity()) createIdentity()
+    }
+
+    /**
+     * Builds the session with a peer when there is none, or when the one we have is for a key they no longer use,
+     * fetching the peer's bundle (X3DH + PQXDH). The network call happens outside the lock, so a slow server never
+     * holds up other crypto work.
+     */
+    private fun ensureSession(address: SignalProtocolAddress) {
+        val ready = synchronized(this) {
+            store.containsSession(address) && store.loadSession(address).let {
+                it.hasSenderChain() && it.remoteIdentityKey == store.getIdentity(address)
+            }
+        }
+        if (!ready) rebuildSession(address.name)
+    }
+
+    /**
+     * Starts a new session with [peerPhone] from their current keys, for example after they moved to a new phone.
+     * libsignal keeps the old session for reading, so messages already on their way still open.
+     */
+    fun rebuildSession(peerPhone: String) {
+        if (synchronized(this) { store.pendingIdentity(peerPhone) != null && store.isVerified(peerPhone) }) {
+            throw untrusted(peerPhone)
+        }
+        val bundle = api.preKeyBundle(peerPhone)
+        synchronized(this) { startSession(SignalProtocolAddress(peerPhone, DEVICE_ID), bundle) }
+    }
+
+    /**
+     * Drops the session with [peerPhone], whose identity key changed. The session was built on a key they no longer use,
+     * so it must not be used again. The next send builds a new one from their current keys (refused if they are
+     * verified and the new code is not accepted yet). Messages still on their way from the old session cannot be opened.
+     */
+    @Synchronized
+    fun forgetSession(peerPhone: String) = store.deleteSession(SignalProtocolAddress(peerPhone, DEVICE_ID))
+
+    /** Sets up the session with [peerPhone] ahead of time, so the first message does not wait for the key bundle. */
+    fun prepareSession(peerPhone: String) = ensureSession(SignalProtocolAddress(peerPhone, DEVICE_ID))
+
+    /**
+     * Encrypts [plaintext] for the account with [peerPhone]. The first message of a session builds it first.
+     * Later messages use the ratchet. Returns the envelope to send, with the key it was made for.
+     */
+    fun encrypt(peerPhone: String, plaintext: String): Encrypted {
         val address = SignalProtocolAddress(peerPhone, DEVICE_ID)
-        // The network call happens outside the lock, so a slow server never holds up other crypto work.
-        val bundle = if (synchronized(this) { store.containsSession(address) }) null else api.preKeyBundle(peerPhone)
+        ensureSession(address)
         synchronized(this) {
-            if (bundle != null && !store.containsSession(address)) startSession(address, bundle)
             val message = try {
                 SessionCipher(store, address).encrypt(plaintext.toByteArray(StandardCharsets.UTF_8))
             } catch (e: UntrustedIdentityException) {
                 throw untrusted(peerPhone)
             }
-            return MessageEnvelope.wrap(message.type, message.serialize())
+            val key = store.loadSession(address).remoteIdentityKey.serialize()
+            return Encrypted(
+                ciphertext = MessageEnvelope.wrap(message.type, message.serialize()),
+                recipientKey = Base64.encodeToString(key, Base64.NO_WRAP),
+            )
         }
     }
 
@@ -316,7 +371,7 @@ class E2eeClient(context: Context, private val api: RelayApi) {
     }
 
     private fun untrusted(phone: String) = E2eeException(
-        "The encryption key for $phone changed. Their new key needs checking before you can message them.",
+        "The security code for $phone changed. You verified them before, so check the new code before you message them.",
     )
 
     private companion object {

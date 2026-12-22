@@ -12,8 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -35,6 +39,7 @@ import app.relay.ui.theme.Background
 import app.relay.ui.theme.Primary
 import app.relay.ui.theme.PrimarySoft
 import app.relay.ui.theme.Surface
+import app.relay.ui.theme.TextPrimary
 
 /** The reactions on offer, in the order they appear. */
 val ReactionOptions = listOf(
@@ -47,7 +52,7 @@ val ReactionOptions = listOf(
 )
 
 /**
- * Bottom sheet opened by a long press on a message. Tapping an emoji sets this phone's reaction; tapping
+ * Message actions sheet, opened by a long press or the options button: reply, then reactions. Tapping an emoji sets this phone's reaction; tapping
  * the one already set removes it. [current] is this phone's reaction now, if any.
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,16 +71,27 @@ fun ReactionPicker(
     ) {
         // Reply sits above the emoji row, so it is the first thing a long press offers.
         if (onReply != null) {
-            Text(
-                "Reply",
-                color = Primary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .pressable(onClick = onReply)
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
-            )
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier.size(40.dp).clip(CircleShape).background(PrimarySoft),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.Reply,
+                        contentDescription = null,
+                        tint = Primary,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Text("Reply", color = TextPrimary, fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
+            }
         }
         Row(
             modifier = Modifier
