@@ -2,12 +2,22 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.db import transaction
 
-from .models import Conversation, MessageDelivery
-from .realtime import notify_message, notify_resend, notify_typing, resend_event, set_typing, user_group
+from .models import Conversation, IdentityChange, MessageDelivery
+from .presence import active_sockets, peers_presence, record_presence
+from .realtime import (
+    identity_event,
+    notify_message,
+    notify_resend,
+    notify_typing,
+    resend_event,
+    set_typing,
+    user_group,
+)
 from .services import (
     MAX_RESENDS,
     ServiceError,
     ack_deliveries,
+    ack_identity_change,
     check_recipient_key,
     clear_reaction,
     pending_for,
@@ -34,13 +44,16 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
                encrypt it again -> ack with "accepted" (false: give up on it)
       resend   {conversation_id, message_id, ciphertext, recipient_identity_key?}  the sender's answer to a
                "resend" event. An empty ciphertext means it no longer has the message -> ack
-      resume   {}  every pending delivery (no limit), oldest first, then the resend requests for messages this
-               account sent, then ack with the count
+      resume   {}  the key changes this phone has not handled yet, then every pending delivery (no limit), oldest
+               first, then the resend requests for messages this account sent, then ack with the count
+      identity_ack {change_id}  this phone dropped its old session with that contact and has their new keys -> ack
       ack      {ids}  deliveries this phone has stored; the server deletes them -> ack
-    Phone -> server, no answer: {"type": "typing", ...} and {"type": "ping"}.
+    Phone -> server, no answer: {"type": "typing", ...}, {"type": "ping"} and {"type": "presence", "active": bool}:
+    the app came to the front or left it. Going active is followed by one presence event per person it chats with.
 
     Server -> phone events: message, reaction (each with a delivery_id to ack), typing, conversation,
-    resend, keys_low, identity (a contact's key changed), and revoked (then closed).
+    resend, keys_low, identity (a contact's key changed; stored until identity_ack), presence, and revoked (then
+    closed).
     """
 
     async def connect(self):
@@ -58,6 +71,20 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
         group = getattr(self, "group", None)
         if group:
             await self.channel_layer.group_discard(group, self.channel_name)
+            await self.set_active(False)
+
+    async def set_active(self, active: bool):
+        """Records whether the app is in front on this socket. The account is online while any of its sockets is."""
+        was_online = self.user.pk in active_sockets
+        sockets = active_sockets.setdefault(self.user.pk, set())
+        if active:
+            sockets.add(self.channel_name)
+        else:
+            sockets.discard(self.channel_name)
+        if not sockets:
+            del active_sockets[self.user.pk]
+        if was_online != bool(sockets):
+            await database_sync_to_async(record_presence)(self.user)
 
     async def receive_json(self, content, **kwargs):
         kind = content.get("type")
@@ -78,7 +105,15 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             await database_sync_to_async(notify_typing)(conversation, self.user, active)
             return
 
-        if kind not in ("send", "react", "unreact", "retry", "resend", "resume", "ack"):
+        if kind == "presence":
+            active = bool(content.get("active"))
+            await self.set_active(active)
+            if active:
+                for item in await database_sync_to_async(peers_presence)(self.user):
+                    await self.send_json(item)
+            return
+
+        if kind not in ("send", "react", "unreact", "retry", "resend", "resume", "ack", "identity_ack"):
             await self.send_json({"type": "error", "detail": "Unknown event."})
             return
 
@@ -109,7 +144,16 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
         if kind == "resume":
             requests = MessageDelivery.objects.filter(message__sender=self.user, needs_resend=True)
             requests = requests.select_related("message", "recipient")
-            return {"items": pending_for(self.user, None) + [resend_event(d) for d in requests]}
+            # Key changes go first: the old session must be gone before a message made with the new keys is opened.
+            changes = IdentityChange.objects.filter(recipient=self.user).select_related("user")
+            return {
+                "items": [identity_event(c) for c in changes]
+                + pending_for(self.user, None)
+                + [resend_event(d) for d in requests]
+            }
+        if kind == "identity_ack":
+            ack_identity_change(self.user, content.get("change_id"))
+            return {}
         conversation = self.get_conversation(content.get("conversation_id"))
         if kind == "send":
             message = send_message(
@@ -202,7 +246,10 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
         await self.send_json({**event, "type": "resend"})
 
     async def chat_identity(self, event):
-        await self.send_json({"type": "identity", "phone": event["phone"]})
+        await self.send_json({**event, "type": "identity"})
+
+    async def chat_presence(self, event):
+        await self.send_json({**event, "type": "presence"})
 
     async def chat_keys_low(self, event):
         await self.send_json({"type": "keys_low"})

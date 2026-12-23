@@ -28,6 +28,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -49,6 +51,7 @@ const val SYNC_BATCH_SIZE = 1000
  * Call from a background dispatcher.
  */
 class RelayRepository(context: Context) {
+    private val appContext = context.applicationContext
     private val session = SessionStore(context.applicationContext)
     private val api = RelayApi(credentials = { session.credentials() })
     private val e2ee = E2eeClient(context.applicationContext, api)
@@ -66,6 +69,13 @@ class RelayRepository(context: Context) {
         credentials = { session.credentials() },
         onDelivery = { event -> storeDelivery(event) },
     )
+
+    /** The names saved in this phone's address book, by +234 number. Null until they are first read. */
+    @Volatile
+    private var savedNames: Map<String, String>? = null
+
+    /** Who is online, by phone number, for everyone this account chats with. Empty while this phone is offline. */
+    val presence = MutableStateFlow<Map<String, Presence>>(emptyMap())
 
     val isSignedIn: Boolean get() = session.isSignedIn
     val myUserId: Long get() = session.userId
@@ -99,7 +109,8 @@ class RelayRepository(context: Context) {
     fun acceptKeyChange(peerPhone: String): Boolean {
         val accepted = e2ee.acceptKeyChange(peerPhone)
         if (accepted) {
-            peerKeysChanged(peerPhone) // a session with the accepted key; messages that failed go out again
+            e2ee.forgetSession(peerPhone) // the next send builds a session with the accepted key
+            requeueFailed(peerPhone)
             realtime.reconnectNow() // the server repeats its open resend requests
         }
         return accepted
@@ -116,6 +127,7 @@ class RelayRepository(context: Context) {
 
     private fun wipeEncryption() {
         session.conversationsJson = ""
+        presence.value = emptyMap()
         e2ee.wipe()
         store.wipe()
     }
@@ -161,6 +173,7 @@ class RelayRepository(context: Context) {
                 time = last?.let { timeLabel(it.createdAtMs) } ?: formatTime(conversation.createdAt),
                 unread = 0,
                 phone = if (conversation.isGroup) "" else others.firstOrNull()?.phone.orEmpty(),
+                unsaved = isUnsaved(conversation),
             )
             (last?.createdAtMs ?: epochMillis(conversation.createdAt)) to chat
         }.sortedByDescending { it.first }.map { it.second }
@@ -169,6 +182,23 @@ class RelayRepository(context: Context) {
     /** The newest message of [conversationId] as a chats-list preview, or null when this phone has none. */
     suspend fun latestPreview(conversationId: Long): MessagePreview? =
         withContext(insertDispatcher) { store.latestMessage(conversationId)?.toPreview() }
+
+    /**
+     * Reads the address book again, for example after the user saved a number. Returns true when a name changed, so
+     * the screens should be redrawn. Without contacts access there are no names, and accounts show their own.
+     */
+    fun refreshSavedNames(): Boolean {
+        val names = readDeviceContacts(appContext).filter { it.name.isNotEmpty() }.associate { it.phoneE164 to it.name }
+        val changed = names != savedNames
+        savedNames = names
+        return changed
+    }
+
+    /** The name this phone's owner saved for a number, or null when it is not in the address book. */
+    private fun savedName(phone: String): String? {
+        if (savedNames == null) refreshSavedNames()
+        return savedNames?.get(phone)
+    }
 
     /** The signed-in user's saved contacts from the server. */
     fun loadContacts(): List<ContactPreview> = api.listContacts().map { it.toContactPreview() }
@@ -189,32 +219,30 @@ class RelayRepository(context: Context) {
     }
 
     /**
-     * Checks device numbers against Relay. Returns the numbers on Relay and the rest, each with a
-     * display name: the server's name when on Relay, otherwise the device name. Sends at most
-     * [SYNC_BATCH_SIZE] numbers per call. Throws [ContactException] with a message to show.
+     * Finds which address book numbers are on Relay. Only a hash of each number is sent, at most [SYNC_BATCH_SIZE] per
+     * call. Returns the numbers on Relay and the rest, each under the name saved on this phone.
+     * Throws [ContactException] with a message to show.
      */
     fun syncDeviceContacts(contacts: List<DeviceContact>): ContactSync {
-        val deviceNames = contacts.associate { it.phoneE164 to it.name.trim() }
+        val others = contacts.filter { it.phoneE164 != session.phone }
         val onRelay = mutableListOf<ContactPreview>()
         val invite = mutableListOf<ContactPreview>()
-        try {
-            contacts.map { it.phoneE164 }.chunked(SYNC_BATCH_SIZE).forEach { batch ->
-                api.syncContacts(batch).forEach { match ->
-                    val rawName = if (match.onRelay) {
-                        match.name?.trim()?.takeIf { it.isNotEmpty() } ?: deviceNames[match.phone].orEmpty()
-                    } else {
-                        deviceNames[match.phone].orEmpty()
-                    }
-                    val preview = ContactPreview(
-                        name = rawName.ifEmpty { formatNgPhone(match.phone) },
-                        initials = initialsOf(rawName),
-                        phone = formatNgPhone(match.phone),
-                    )
-                    if (match.onRelay) onRelay += preview else invite += preview
-                }
-            }
+        val matches = try {
+            others.map { hashPhone(it.phoneE164) }.chunked(SYNC_BATCH_SIZE)
+                .flatMap { api.syncContacts(it) }
+                .associateBy { it.hash }
         } catch (e: ApiException) {
             throw ContactException(contactErrorMessage(e))
+        }
+        for (contact in others) {
+            val match = matches[hashPhone(contact.phoneE164)]
+            val name = contact.name.trim().ifEmpty { match?.name?.trim().orEmpty() }
+            val preview = ContactPreview(
+                name = name.ifEmpty { formatNgPhone(contact.phoneE164) },
+                initials = initialsOf(name),
+                phone = formatNgPhone(contact.phoneE164),
+            )
+            if (match != null) onRelay += preview else invite += preview
         }
         return ContactSync(
             onRelay = onRelay.sortedBy { it.name.lowercase() },
@@ -248,6 +276,7 @@ class RelayRepository(context: Context) {
             time = "",
             unread = 0,
             phone = phone,
+            unsaved = isUnsaved(conversation),
         )
     }
 
@@ -282,8 +311,18 @@ class RelayRepository(context: Context) {
 
     init {
         ioScope.launch { realtime.events.collect { if (it is RealtimeEvent.Resend) resends.trySend(it) } }
-        // A key-change event sent while this phone was offline is never sent again. Each connect therefore retries
-        // every failed message; one whose contact still has no keys simply fails again.
+        // Who is online. One collector handles both, so a drop is never applied after the next connection's news.
+        ioScope.launch {
+            realtime.events.collect { event ->
+                if (event is RealtimeEvent.Presence) {
+                    val lastSeen = event.lastSeenAt?.let { epochMillis(it) }?.takeIf { it > 0L }
+                    presence.update { it + (event.phone to Presence(event.online, lastSeen)) }
+                } else if (event is RealtimeEvent.Disconnected) {
+                    presence.value = emptyMap()
+                }
+            }
+        }
+        // Each connect retries every failed message; one whose contact still has no keys simply fails again.
         ioScope.launch {
             realtime.events.collect { event ->
                 if (event !is RealtimeEvent.Connected) return@collect
@@ -464,11 +503,33 @@ class RelayRepository(context: Context) {
     }
 
     /**
-     * A contact's identity key changed: they reinstalled or moved to a new phone, and published their keys again. Drop
-     * the session built on their old key, then send again what failed while their keys were missing.
+     * A contact's identity key changed: they reinstalled or moved to a new phone. The session built on their old key is
+     * dropped at once, before any message made with the new keys is opened. Then, off the socket's thread, their new
+     * keys are fetched and a new session is built. Only after that is the event acked, so if the network fails or the app
+     * is closed half-way the server sends it again on the next connect.
      */
-    fun peerKeysChanged(peerPhone: String) {
-        e2ee.forgetSession(peerPhone)
+    private fun syncChangedKeys(event: RealtimeEvent.IdentityChanged) {
+        e2ee.forgetSession(event.phone, event.identityKey)
+        ioScope.launch {
+            try {
+                e2ee.prepareSession(event.phone)
+            } catch (e: E2eeException) {
+                // A verified contact: their new key waits until the user accepts it on the security screen.
+            } catch (e: ApiException) {
+                // 404: their new phone has no keys on the server yet. Publishing them sends another event.
+                if (e.code != 404) return@launch
+            }
+            requeueFailed(event.phone)
+            try {
+                realtime.request("identity_ack", JSONObject().put("change_id", event.changeId))
+            } catch (e: Exception) {
+                // The event comes again on the next connect. The new session is kept then.
+            }
+        }
+    }
+
+    /** Sends again what failed to go to [peerPhone] while their keys were missing or not accepted. */
+    private fun requeueFailed(peerPhone: String) {
         insertScope.launch {
             store.requeueFailed(peerPhone).forEach { threadChanges.tryEmit(it) }
             kicks.trySend(Unit)
@@ -528,6 +589,10 @@ class RelayRepository(context: Context) {
         when (event) {
             is RealtimeEvent.Message -> storeMessage(event)
             is RealtimeEvent.Reaction -> storeReaction(event)
+            is RealtimeEvent.IdentityChanged -> {
+                syncChangedKeys(event)
+                false // acked by syncChangedKeys once the new keys are here
+            }
             else -> false
         }
     }
@@ -616,6 +681,18 @@ class RelayRepository(context: Context) {
         return true
     }
 
+    /** The status line for someone who is not online, for example "Last seen today at 9:41 AM". */
+    fun lastSeenLabel(epochMs: Long): String {
+        val local = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault())
+        val today = LocalDate.now()
+        val day = when (local.toLocalDate()) {
+            today -> "today"
+            today.minusDays(1) -> "yesterday"
+            else -> local.format(DATE)
+        }
+        return "Last seen $day at ${local.format(TIME)}"
+    }
+
     /** The time shown beside a message in the chats list. */
     fun previewTime(epochMs: Long): String = timeLabel(epochMs)
 
@@ -644,10 +721,16 @@ class RelayRepository(context: Context) {
     }
 
     private fun ApiUser.toContactPreview() = ContactPreview(
-        name = name,
-        initials = initialsOf(name),
+        name = displayName(),
+        initials = initialsOf(displayName()),
         phone = formatNgPhone(phone),
     )
+
+    /** The name saved on this phone. Someone who is not saved shows under the name they chose themselves. */
+    private fun ApiUser.displayName(): String = savedName(phone) ?: name
+
+    private fun isUnsaved(conversation: ApiConversation): Boolean =
+        !conversation.isGroup && conversation.others().any { savedName(it.phone) == null }
 
     /** Keeps the server's wording for known cases and falls back to a plain message otherwise. */
     private fun contactErrorMessage(e: ApiException): String {
@@ -666,7 +749,7 @@ class RelayRepository(context: Context) {
 
     private fun conversationName(conversation: ApiConversation): String {
         if (conversation.title.isNotBlank()) return conversation.title
-        val names = conversation.others().map { it.name }
+        val names = conversation.others().map { it.displayName() }
         return names.joinToString(", ").ifEmpty { "Just you" }
     }
 

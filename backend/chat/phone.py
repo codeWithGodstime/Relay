@@ -1,3 +1,4 @@
+import hashlib
 import re
 
 _LOCAL = re.compile(r"^0\d{10}$")
@@ -19,3 +20,12 @@ def normalize_ng_phone(raw: str) -> str:
     if _BARE.match(compact):
         return "+234" + compact
     raise ValueError("Enter a valid Nigerian number, e.g. 803 123 4567")
+
+
+def hash_phone(phone: str) -> str:
+    """
+    SHA-256 of the +234 form, as hex. The phone computes the same value for each saved contact (PhoneNumber.kt), so
+    contact numbers are matched without being uploaded. There are few enough phone numbers that a hash can be
+    guessed by trying them all, so hashes that match nobody are never stored or logged.
+    """
+    return hashlib.sha256(phone.encode()).hexdigest()

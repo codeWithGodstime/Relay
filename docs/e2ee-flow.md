@@ -178,20 +178,39 @@ because history is only on phones. The other person's history is not touched.
 - **Limits.** At most 2 resends for one message. A phone resends only its own messages, up to 30 days old. When the
   sender no longer has the text, the placeholder becomes "[Unreadable message]".
 - **Reactions** sent to the old phone are not resent.
-- **Contacts' sessions.** When an account's identity key changes (a new install, or a new phone), the server sends an
-  `identity` event over the socket to each one-to-one contact, and `POST`/`PUT` of `keys/identity/` and the move in
-  `register/` both do this when the key differs. The contact's phone drops the session built on the old key
-  (`E2eeClient.forgetSession`), so the old shared session is never used again. Its messages that failed while the
-  keys were missing go back in the outbox (`LocalStore.requeueFailed`), and the next send builds a session from the new
-  keys. The 409 check on send stays as a fallback for a missed event. The `identity` event is not stored for a phone that
-  is offline, so every socket connect also puts all failed messages back in the outbox.
+- **Contacts' sessions.** When an account's identity key changes (a new install, or a new phone), the server owes each
+  one-to-one contact an `identity` event. `PUT keys/identity/` and the move in `register/` both create it. It is stored in
+  `IdentityChange` (one row per pair, the newest change only), sent at once when the contact is online, and sent again at
+  the start of every `resume` until the contact's phone answers `identity_ack`. So a phone that was offline still gets it.
+  On the event the phone drops the session built on the old key (`E2eeClient.forgetSession`) before it opens any later
+  message, fetches the new keys, builds a new session, puts messages that failed back in the outbox, and only then
+  acks. The event carries the current identity key, so a repeat does not drop a session already built on it. The
+  history on the contact's phone is not touched. The 409 check on send stays as a second guard.
 - **Verified contacts.** A contact the user verified keeps the verified key. Their new key waits until the user accepts it
   on the security screen. Accepting re-sends the messages that failed.
 
+## 6e. Finding contacts
+
+The phone reads the address book, turns each number into its +234 form and sends only the SHA-256 of it
+(`hashPhone`, `POST contacts/sync/` with `{"hashes": [...]}`). The server compares with `Profile.phone_hash` and returns
+only the matches. Hashes that match nobody are not stored. Names in the address book never leave the phone: chats,
+contacts and notes show the saved name, and only someone who is not saved shows under the name they chose.
+
+Limit: there are only about 10 billion possible numbers, so whoever runs the server could work back from a hash to its
+number by trying them all. Hashing keeps the address book out of requests, logs and the database; it is not
+encryption. Closing that gap needs private set intersection or a secure enclave, as Signal uses.
+
+## 6f. Online and last seen
+
+The phone sends `{"type":"presence","active":true|false}` when the app comes to the front or leaves it. An account is online
+while a socket of its is active (`chat/presence.py`, in memory, one process). A closed socket counts as leaving; a phone that
+vanishes is noticed when the server's pings go unanswered, in under a minute. The time is stored in `Profile.last_seen_at`.
+Only people who share a one-to-one chat with at least one message see each other's presence.
+
 ## 7. What the server can and cannot read
 
-It can read: phone numbers, who messages whom and when, message sizes, typing times, and public
-keys with signatures.
+It can read: phone numbers, who messages whom and when, message sizes, typing times, when each person
+has the app open, and public keys with signatures.
 
 It cannot read: message text, identity or signed private keys, session state, or ratchet keys.
 A sender's trust in a key comes from the server: it uses the key the server gives for that number. Whoever controls

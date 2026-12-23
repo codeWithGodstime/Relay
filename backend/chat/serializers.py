@@ -140,9 +140,9 @@ class ContactCreateSerializer(serializers.Serializer):
 
 
 class ContactSyncSerializer(serializers.Serializer):
-    """Input for matching the phone's address book. Invalid numbers are skipped, not rejected."""
+    """Input for matching the phone's address book: SHA-256 hashes of the numbers (see phone.hash_phone)."""
 
-    phones = serializers.ListField(child=serializers.CharField(max_length=32), max_length=1000)
+    hashes = serializers.ListField(child=serializers.RegexField(r"^[0-9a-f]{64}$"), max_length=1000)
 
 
 class ConversationSerializer(serializers.ModelSerializer):

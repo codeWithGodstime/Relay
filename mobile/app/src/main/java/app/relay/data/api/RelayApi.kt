@@ -22,8 +22,8 @@ data class ApiConversation(
     val createdAt: String,
 )
 
-/** One row from `contacts/sync/`. [name] is the server's name for the number, or null when it is not on Relay. */
-data class ApiContactMatch(val phone: String, val onRelay: Boolean, val name: String?)
+/** A number from the address book that is on Relay, by its hash (see hashPhone). [name] is the account's own name. */
+data class ApiContactMatch(val hash: String, val name: String)
 
 /** A message as the server returns it after a send. The server keeps it only until the recipient acks it. */
 data class ApiMessage(
@@ -136,19 +136,15 @@ class RelayApi(
     }
 
     /**
-     * Checks numbers against Relay accounts. The server saves matches as contacts. Send at most 1000 numbers
-     * per call. Results are unique and sorted; invalid numbers and the caller's own number are left out.
+     * Asks which of these hashed numbers are on Relay. Only the matches come back, and the server saves them as
+     * contacts. Send at most 1000 hashes per call.
      */
-    fun syncContacts(phones: List<String>): List<ApiContactMatch> {
-        val body = JSONObject().put("phones", JSONArray(phones))
-        val results = JSONObject(request("POST", "contacts/sync/", body)).getJSONArray("results")
-        return List(results.length()) {
-            val row = results.getJSONObject(it)
-            ApiContactMatch(
-                phone = row.getString("phone"),
-                onRelay = row.getBoolean("on_relay"),
-                name = if (row.isNull("name")) null else row.getString("name"),
-            )
+    fun syncContacts(hashes: List<String>): List<ApiContactMatch> {
+        val body = JSONObject().put("hashes", JSONArray(hashes))
+        val matches = JSONObject(request("POST", "contacts/sync/", body)).getJSONArray("matches")
+        return List(matches.length()) {
+            val row = matches.getJSONObject(it)
+            ApiContactMatch(hash = row.getString("hash"), name = row.getString("name"))
         }
     }
 

@@ -9,7 +9,8 @@ person still owed it. Acking a delivery deletes it, and a message with no delive
 from django.core.cache import cache
 from django.db import transaction
 
-from .models import Conversation, Message, MessageDelivery, ReactionDelivery, SignalIdentity
+from .models import Conversation, IdentityChange, Message, MessageDelivery, ReactionDelivery, SignalIdentity
+from .presence import introduce
 from .realtime import message_wire_id, notify_message, notify_reaction, reaction_wire_id
 from .serializers import MessageSerializer
 
@@ -76,10 +77,13 @@ def store_message(user, conversation: Conversation, ciphertext: str, reply_to_id
         MessageDelivery.objects.bulk_create(
             [MessageDelivery(message=message, recipient=person) for person in recipients]
         )
-        if not conversation.has_messages:
+        first = not conversation.has_messages
+        if first:
             conversation.has_messages = True
             conversation.save(update_fields=["has_messages"])
     notify_message(message)
+    if first and not conversation.is_group:
+        introduce(conversation)
     return message
 
 
@@ -117,6 +121,13 @@ def record_key_change(user) -> None:
                 [MessageDelivery(message=message, recipient=person) for person in conversation.participants.all()]
             )
         notify_message(message)
+
+
+def ack_identity_change(user, change_id) -> None:
+    """The phone replaced its session with that contact. An id that is not the caller's, or is outdated, is ignored."""
+    if isinstance(change_id, bool) or not isinstance(change_id, int):
+        raise ServiceError("change_id must be a number.")
+    IdentityChange.objects.filter(pk=change_id, recipient=user).delete()
 
 
 def ensure_reactable(conversation: Conversation) -> None:

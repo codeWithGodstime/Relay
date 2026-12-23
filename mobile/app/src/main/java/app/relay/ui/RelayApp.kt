@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import app.relay.ui.common.Motion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -45,6 +46,7 @@ import app.relay.data.ChatPreview
 import app.relay.data.ContactException
 import app.relay.data.ContactPreview
 import app.relay.data.MessagePreview
+import app.relay.data.Presence
 import app.relay.data.RelayRepository
 import app.relay.data.generatePassword
 import app.relay.data.LOCAL_NETWORK_PERMISSION
@@ -243,6 +245,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
     var openChat by remember { mutableStateOf<ChatPreview?>(null) }
     // The last chat that was opened. It stays set while the conversation slides away, so it does not vanish mid-exit.
     var displayedChat by remember { mutableStateOf<ChatPreview?>(null) }
+    val presence by repo.presence.collectAsState()
     var contactQuery by remember { mutableStateOf("") }
 
     var conversations by remember { mutableStateOf<List<ApiConversation>>(emptyList()) }
@@ -288,12 +291,23 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
         onDispose { repo.realtime.disconnect() }
     }
 
+    // Chat previews come from the phone's store, newest chat first.
+    suspend fun refreshPreviews() {
+        runCatching { repo.loadChats(conversations) }.onSuccess { if (it.isNotEmpty()) chats = it }
+    }
+
     // A sleeping phone or a network change can kill the socket without telling the app. Check it as soon as the
     // app is back in front, and as soon as any network appears, instead of waiting for a timer.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_START) repo.realtime.reconnectNow()
+            if (event == Lifecycle.Event.ON_START) {
+                repo.realtime.setForeground(true)
+                repo.realtime.reconnectNow()
+                // The user may have saved or renamed a contact while the app was in the background.
+                scope.launch { if (background { repo.refreshSavedNames() }.getOrDefault(false)) refreshPreviews() }
+            }
+            if (event == Lifecycle.Event.ON_STOP) repo.realtime.setForeground(false)
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -307,10 +321,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
         onDispose { runCatching { connectivity.unregisterNetworkCallback(callback) } }
     }
 
-    // Chat previews come from the phone's store, newest chat first. A chat that is not in the list yet loads the list once.
-    suspend fun refreshPreviews() {
-        runCatching { repo.loadChats(conversations) }.onSuccess { if (it.isNotEmpty()) chats = it }
-    }
+    // A chat that is not in the list yet loads the list once.
     LaunchedEffect(Unit) {
         repo.threadChanges.collect { id ->
             val chat = chats.firstOrNull { it.conversationId == id }
@@ -346,7 +357,6 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                     if (chatsState == ChatsState.Offline) reloadKey++ else refreshPreviews()
                 }
                 is RealtimeEvent.KeysLow -> background { repo.maintainKeys() }
-                is RealtimeEvent.IdentityChanged -> background { repo.peerKeysChanged(event.phone) }
                 else -> Unit
             }
         }
@@ -402,6 +412,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
         }
         contactsState = ContactsState.Loading
         background {
+            repo.refreshSavedNames()
             val sync = repo.syncDeviceContacts(readDeviceContacts(context))
             sync to repo.loadContacts()
         }.onSuccess { (sync, saved) ->
@@ -409,6 +420,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
             syncedInvite = sync.invite
             contacts = saved
             contactsState = if (mergeOnRelay(sync.onRelay, saved).isEmpty()) ContactsState.Empty else ContactsState.Populated
+            refreshPreviews() // the chats show the saved names too, once contacts access is given
         }.onFailure {
             contactsError = it.userMessage()
             contactsState = ContactsState.Failed
@@ -458,6 +470,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                 MainTab.Chats -> ChatsScreen(
                     state = chatsState,
                     chats = chats,
+                    online = presence.filterValues { it.online }.keys,
                     onOpenChat = { openConversation(it) },
                     onNewChat = { selectTab(MainTab.Contacts) },
                     onSearch = { /* Search is not built yet. */ },
@@ -512,12 +525,16 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
             enter = slideInHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(Motion.FAST_MS)),
             exit = slideOutHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(Motion.BASE_MS)),
         ) {
-            displayedChat?.let { chat ->
+            displayedChat?.let { opened ->
+                // The name follows the address book, also when it changes while the chat is open.
+                val latest = chats.firstOrNull { it.conversationId == opened.conversationId }
+                val chat = latest?.let { opened.copy(name = it.name, initials = it.initials, unsaved = it.unsaved) } ?: opened
                 // A new key per chat: a different chat opened quickly never shows the previous thread.
                 key(chat.conversationId) {
                 ConversationHost(
                     repo = repo,
                     chat = chat,
+                    presence = presence[chat.phone],
                     onBack = { openChat = null },
                     onSent = { text ->
                         // Show our own latest text in the chats list at once. Nothing is fetched.
@@ -575,7 +592,14 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
  * shows at once and is delivered by the repository's outbox. A failed send stays in the list so the user can retry.
  */
 @Composable
-private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: () -> Unit, onSent: (String) -> Unit) {
+private fun ConversationHost(
+    repo: RelayRepository,
+    chat: ChatPreview,
+    /** Null when unknown: a group, a chat with no messages yet, or this phone is offline. */
+    presence: Presence?,
+    onBack: () -> Unit,
+    onSent: (String) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var state by remember { mutableStateOf(ConversationState.Loading) }
@@ -655,7 +679,8 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
                     else typingUntil.remove(event.name)
                 }
                 is RealtimeEvent.Conversation, is RealtimeEvent.Connected, is RealtimeEvent.KeysLow,
-                is RealtimeEvent.Resend, is RealtimeEvent.IdentityChanged -> Unit
+                is RealtimeEvent.Resend, is RealtimeEvent.IdentityChanged, is RealtimeEvent.Presence,
+                is RealtimeEvent.Disconnected -> Unit
             }
         }
     }
@@ -692,14 +717,23 @@ private fun ConversationHost(repo: RelayRepository, chat: ChatPreview, onBack: (
         return
     }
 
+    val number = if (chat.phone.isEmpty()) "Group" else formatNgPhone(chat.phone)
+    val seen = when {
+        presence == null -> null
+        presence.online -> "Online"
+        else -> presence.lastSeenMs?.let { repo.lastSeenLabel(it) }
+    }
     ConversationScreen(
         contactName = chat.name,
         contactInitials = chat.initials,
         statusLine = when {
             typingNames.isNotEmpty() -> "typing…"
-            chat.phone.isNotEmpty() -> formatNgPhone(chat.phone)
-            else -> "Group"
+            seen == null -> number
+            // Anyone can pick any name, so the number of someone who is not saved stays in view.
+            chat.unsaved -> "$number · $seen"
+            else -> seen
         },
+        online = presence?.online == true,
         state = state,
         messages = items,
         typing = typingNames.isNotEmpty(),

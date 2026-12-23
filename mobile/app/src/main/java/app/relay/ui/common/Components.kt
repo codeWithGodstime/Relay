@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,12 +30,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.relay.ui.theme.Background
 import app.relay.ui.theme.Primary
 import app.relay.ui.theme.PrimarySoft
 import app.relay.ui.theme.PrimaryPressed
+import app.relay.ui.theme.Success
 
 /** Primary button: 52dp tall, full width, 12dp radius, label 16/600. Squeezes on press, cross-fades to a spinner. */
 @Composable
@@ -106,21 +111,34 @@ fun RelayTextLink(text: String, onClick: () -> Unit) {
     }
 }
 
-/** Circular initials avatar on primary-soft. */
+/** Circular initials avatar on primary-soft. [online] adds a green dot at the bottom right. */
 @Composable
-fun InitialsAvatar(initials: String, size: androidx.compose.ui.unit.Dp) {
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(CircleShape)
-            .background(PrimarySoft),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            initials,
-            color = Primary,
-            fontSize = (size.value * 0.36f).sp,
-            fontWeight = FontWeight.SemiBold,
-        )
+fun InitialsAvatar(initials: String, size: androidx.compose.ui.unit.Dp, online: Boolean = false) {
+    Box {
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(PrimarySoft),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                initials,
+                color = Primary,
+                fontSize = (size.value * 0.36f).sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        if (online) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(size * 0.28f)
+                    .background(Background, CircleShape)
+                    .padding(2.dp)
+                    .background(Success, CircleShape)
+                    .semantics { contentDescription = "Online" },
+            )
+        }
     }
 }

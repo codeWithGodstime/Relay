@@ -64,6 +64,8 @@ enum class ChatsState { Loading, Empty, Populated, Offline }
 fun ChatsScreen(
     state: ChatsState,
     chats: List<ChatPreview>,
+    /** Phone numbers of the people who have the app open now. */
+    online: Set<String>,
     onOpenChat: (ChatPreview) -> Unit,
     onNewChat: () -> Unit,
     onSearch: () -> Unit,
@@ -105,6 +107,7 @@ fun ChatsScreen(
                     items(chats, key = { it.conversationId }) { chat ->
                         ChatRow(
                             chat = chat,
+                            online = chat.phone in online,
                             onClick = { onOpenChat(chat) },
                             modifier = Modifier.animateItem(),
                         )
@@ -139,7 +142,7 @@ private fun ConnectingBanner() {
  * The badge pops in when a message arrives. The row squeezes slightly on press.
  */
 @Composable
-private fun ChatRow(chat: ChatPreview, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun ChatRow(chat: ChatPreview, online: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val unread = chat.unread > 0
     Row(
         modifier = modifier
@@ -149,7 +152,7 @@ private fun ChatRow(chat: ChatPreview, onClick: () -> Unit, modifier: Modifier =
             .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        InitialsAvatar(initials = chat.initials, size = 52.dp)
+        InitialsAvatar(initials = chat.initials, size = 52.dp, online = online)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(

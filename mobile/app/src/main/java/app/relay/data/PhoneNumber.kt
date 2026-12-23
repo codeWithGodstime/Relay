@@ -1,5 +1,7 @@
 package app.relay.data
 
+import java.security.MessageDigest
+
 private val LOCAL = Regex("^0\\d{10}$")
 private val BARE = Regex("^[1-9]\\d{9}$")
 private val INTL = Regex("^\\+234\\d{10}$")
@@ -29,6 +31,13 @@ fun acceptsPhoneInput(raw: String): Boolean {
     val maxDigits = if (raw.startsWith("0")) 11 else 10
     return raw.length <= maxDigits
 }
+
+/**
+ * SHA-256 of a +234 number, as hex. Contacts are looked up on the server by this hash, so the address book's numbers
+ * never leave the phone. Mirrors hash_phone in backend/chat/phone.py.
+ */
+fun hashPhone(e164: String): String =
+    MessageDigest.getInstance("SHA-256").digest(e164.toByteArray()).joinToString("") { "%02x".format(it) }
 
 /** Display form, e.g. +234 803 123 4567. */
 fun formatNgPhone(e164: String): String =

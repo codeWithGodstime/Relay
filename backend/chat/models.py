@@ -23,6 +23,21 @@ class Conversation(models.Model):
         ordering = ["-created_at"]
 
 
+class Profile(models.Model):
+    """
+    What the server keeps about an account besides its sign-in. Made for every user by a signal (see signals.py).
+    `phone_hash` lets a phone look for its contacts without uploading their numbers (see phone.hash_phone).
+    `last_seen_at` is when the app was last open in front; null when it never was.
+    """
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="profile")
+    phone_hash = models.CharField(max_length=64, db_index=True)
+    last_seen_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return str(self.user)
+
+
 class Device(models.Model):
     """
     A phone model an account has used. Stored per account, one row per model name,
@@ -115,6 +130,22 @@ class ReactionDelivery(models.Model):
 
     class Meta:
         ordering = ["id"]
+
+
+class IdentityChange(models.Model):
+    """
+    "The keys of `user` changed", owed to `recipient` until their phone has dropped the old session and fetched the
+    new keys. Kept here so a phone that was offline still gets it. Only the newest change matters, so there is one row
+    per pair. A newer change replaces the row, with a new id: a late ack of the older one then removes nothing.
+    """
+
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="identity_changes")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+        constraints = [models.UniqueConstraint(fields=["recipient", "user"], name="unique_identity_change_per_pair")]
 
 
 class PhoneVerification(models.Model):

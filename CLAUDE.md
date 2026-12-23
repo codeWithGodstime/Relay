@@ -42,6 +42,9 @@ Backend (run from `backend/`, Windows venv at `.venv`):
 
 - `config/settings/{base,local,production}.py`: `local` and `production` both import `base`.
 - `chat/phone.py`: the only place phone numbers are normalized to `+234` form.
+- `chat/presence.py`: who is online (in memory, so one server process) and last seen (`Profile.last_seen_at`).
+- Contact sync takes SHA-256 hashes of +234 numbers, never the numbers. `hash_phone` (`chat/phone.py`) and `hashPhone` (`PhoneNumber.kt`) must stay the same. Names saved on the phone are never sent; the app shows them over the account's own name.
+- Key changes are queued per contact in `IdentityChange` until the contact's phone sends `identity_ack`.
 - Server stores libsignal ciphertext only (`Message.ciphertext`). It does not parse message content.
 - API is under `/api/`. Basic auth on every endpoint except `register/`, `otp/request/` and `otp/verify/`.
 - Registering a number that already has an account moves it to the new phone: the user, chats and contacts stay, the password and keys are replaced. See `docs/e2ee-flow.md` section 6d before changing key or resend code.

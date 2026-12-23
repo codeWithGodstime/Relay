@@ -18,7 +18,12 @@ data class ChatPreview(
     val unread: Int,
     /** Other party's +234 number for 1:1 chats, empty for groups. */
     val phone: String = "",
+    /** The other person is not in this phone's address book, so [name] is the one they chose themselves. */
+    val unsaved: Boolean = false,
 )
+
+/** Whether a contact has the app open now, and when they last did (null when unknown). */
+data class Presence(val online: Boolean, val lastSeenMs: Long?)
 
 /** One emoji on a message: how many people chose it, and whether it is this phone's own reaction. */
 data class ReactionChip(
