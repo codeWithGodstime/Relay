@@ -214,9 +214,8 @@ class ContactListCreateView(generics.ListCreateAPIView):
 
 class ContactSyncView(generics.GenericAPIView):
     """
-    POST takes the numbers saved in the phone's address book. For each valid, unique number
-    it says whether a Relay account exists (`on_relay`). Matches are saved as my contacts.
-    Invalid numbers and my own number are left out of the results.
+    POST takes a hash of each number in the phone's address book, never the numbers. It returns the hashes that belong
+    to a Relay account, with the account's name, and saves those as my contacts. The rest are not stored.
     """
 
     serializer_class = ContactSyncSerializer
@@ -225,25 +224,16 @@ class ContactSyncView(generics.GenericAPIView):
     def post(self, request, *args, **kwargs):
         serializer = ContactSyncSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        phones = set()
-        for raw in serializer.validated_data["phones"]:
-            try:
-                phones.add(normalize_ng_phone(raw))
-            except ValueError:
-                continue
-        phones.discard(request.user.username)
-        matched = {u.username: u for u in User.objects.filter(username__in=phones)}
-        for contact_user in matched.values():
-            Contact.objects.get_or_create(owner=request.user, contact=contact_user)
-        results = [
-            {
-                "phone": phone,
-                "on_relay": phone in matched,
-                "name": matched[phone].first_name if phone in matched else None,
-            }
-            for phone in sorted(phones)
-        ]
-        return Response({"results": results}, status=status.HTTP_200_OK)
+        matched = list(
+            User.objects.filter(profile__phone_hash__in=set(serializer.validated_data["hashes"]))
+            .exclude(pk=request.user.pk)
+            .select_related("profile")
+        )
+        Contact.objects.bulk_create(
+            [Contact(owner=request.user, contact=person) for person in matched], ignore_conflicts=True
+        )
+        matches = [{"hash": person.profile.phone_hash, "name": person.first_name} for person in matched]
+        return Response({"matches": matches}, status=status.HTTP_200_OK)
 
 
 class ConversationListView(generics.ListCreateAPIView):

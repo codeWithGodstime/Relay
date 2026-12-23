@@ -25,6 +25,7 @@ import org.signal.libsignal.protocol.kem.KEMPublicKey
 import org.signal.libsignal.protocol.message.CiphertextMessage
 import org.signal.libsignal.protocol.message.PreKeySignalMessage
 import org.signal.libsignal.protocol.message.SignalMessage
+import org.signal.libsignal.protocol.state.IdentityKeyStore
 import org.signal.libsignal.protocol.state.KyberPreKeyRecord
 import org.signal.libsignal.protocol.state.PreKeyBundle
 import org.signal.libsignal.protocol.state.PreKeyRecord
@@ -129,9 +130,19 @@ class E2eeClient(context: Context, private val api: RelayApi) {
      * Drops the session with [peerPhone], whose identity key changed. The session was built on a key they no longer use,
      * so it must not be used again. The next send builds a new one from their current keys (refused if they are
      * verified and the new code is not accepted yet). Messages still on their way from the old session cannot be opened.
+     * [currentKey] is the key they use now (base64), when known: a session already built on it is kept, and for a
+     * verified contact it becomes the key that waits for the user.
      */
     @Synchronized
-    fun forgetSession(peerPhone: String) = store.deleteSession(SignalProtocolAddress(peerPhone, DEVICE_ID))
+    fun forgetSession(peerPhone: String, currentKey: String? = null) {
+        val address = SignalProtocolAddress(peerPhone, DEVICE_ID)
+        if (currentKey != null) {
+            val key = IdentityKey(Base64.decode(currentKey, Base64.NO_WRAP))
+            store.isTrustedIdentity(address, key, IdentityKeyStore.Direction.SENDING)
+            if (store.containsSession(address) && store.loadSession(address).remoteIdentityKey == key) return
+        }
+        store.deleteSession(address)
+    }
 
     /** Sets up the session with [peerPhone] ahead of time, so the first message does not wait for the key bundle. */
     fun prepareSession(peerPhone: String) = ensureSession(SignalProtocolAddress(peerPhone, DEVICE_ID))

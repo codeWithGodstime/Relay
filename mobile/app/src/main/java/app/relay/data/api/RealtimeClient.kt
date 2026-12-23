@@ -77,9 +77,17 @@ sealed class RealtimeEvent {
 
     /**
      * [phone]'s identity key changed: they reinstalled or moved to a new phone. Any session built on the old key
-     * must go, and this phone's messages that failed while their keys were missing can be sent again.
+     * must go, and this phone's messages that failed while their keys were missing can be sent again. The server
+     * repeats it on every connect until this phone answers with `identity_ack` and [changeId]. [identityKey] is their
+     * key now (base64), or null while their new phone has not published one.
      */
-    data class IdentityChanged(val phone: String) : RealtimeEvent()
+    data class IdentityChanged(val changeId: Long, val phone: String, val identityKey: String?) : RealtimeEvent()
+
+    /** [phone] opened or left the app. [lastSeenAt] is an ISO time, or null when they never opened it. */
+    data class Presence(val phone: String, val online: Boolean, val lastSeenAt: String?) : RealtimeEvent()
+
+    /** This phone's own socket went down, so what it knew about who is online is out of date. */
+    data object Disconnected : RealtimeEvent()
 
     /** The socket opened (or re-opened). The app can catch up on anything missed. */
     data object Connected : RealtimeEvent()
@@ -109,7 +117,10 @@ class RealtimeClient(
     /** Full WebSocket URL, e.g. `wss://host/ws/chat/`. Comes from BuildConfig.WS_URL, set at build time. */
     private val url: String,
     private val credentials: () -> Pair<String, String>?,
-    /** Stores one delivery on this phone. Returns true when it is safely stored, so it can be acked. */
+    /**
+     * Stores one delivery on this phone. Returns true when it is safely stored, so it can be acked. Also gets each
+     * [RealtimeEvent.IdentityChanged], before any message that follows it; that one is acked by the callee later.
+     */
     private val onDelivery: (RealtimeEvent) -> Boolean,
 ) {
 
@@ -133,6 +144,10 @@ class RealtimeClient(
 
     private var backoffMs = MIN_BACKOFF_MS
 
+    /** The app is in front. The server shows this account as online while it is. */
+    @Volatile
+    private var foreground = false
+
     /** Requests waiting for the server's answer, by request id. */
     private val pending = ConcurrentHashMap<String, CompletableFuture<JSONObject>>()
     private val nextRequestId = AtomicLong(1)
@@ -144,6 +159,15 @@ class RealtimeClient(
         wanted = true
         open()
     }
+
+    /** Call when the app comes to the front or leaves it. Told to the server now, or when the socket opens. */
+    fun setForeground(active: Boolean) {
+        foreground = active
+        if (connected) socket?.send(presenceJson(active))
+    }
+
+    private fun presenceJson(active: Boolean) =
+        JSONObject().put("type", "presence").put("active", active).toString()
 
     /** The one pending reconnect timer. There is never more than one. */
     private var reconnectJob: Job? = null
@@ -298,6 +322,7 @@ class RealtimeClient(
             backoffMs = MIN_BACKOFF_MS
             // Ask for everything this phone has not stored yet. The server answers with ordinary delivery events.
             webSocket.send(JSONObject().put("type", "resume").put("id", "resume").toString())
+            if (foreground) webSocket.send(presenceJson(true)) // the answer says who is online
             _events.tryEmit(RealtimeEvent.Connected)
         }
 
@@ -314,6 +339,10 @@ class RealtimeClient(
                     pending[json.optString("id")]?.complete(json)
                 }
                 else -> parse(json)?.let { event ->
+                    if (event is RealtimeEvent.IdentityChanged) {
+                        runCatching { onDelivery(event) }
+                        return
+                    }
                     val deliveryId = when (event) {
                         is RealtimeEvent.Message -> event.deliveryId
                         is RealtimeEvent.Reaction -> event.deliveryId
@@ -350,6 +379,7 @@ class RealtimeClient(
     private fun failPending() {
         pending.values.forEach { it.completeExceptionally(RealtimeOffline()) }
         pending.clear()
+        _events.tryEmit(RealtimeEvent.Disconnected)
     }
 
     private fun parse(json: JSONObject): RealtimeEvent? = try {
@@ -388,7 +418,16 @@ class RealtimeClient(
                 attempt = json.getInt("attempt"),
             )
             "keys_low" -> RealtimeEvent.KeysLow
-            "identity" -> RealtimeEvent.IdentityChanged(json.getString("phone"))
+            "identity" -> RealtimeEvent.IdentityChanged(
+                changeId = json.getLong("change_id"),
+                phone = json.getString("phone"),
+                identityKey = if (json.isNull("identity_key")) null else json.getString("identity_key"),
+            )
+            "presence" -> RealtimeEvent.Presence(
+                phone = json.getString("phone"),
+                online = json.getBoolean("online"),
+                lastSeenAt = if (json.isNull("last_seen_at")) null else json.getString("last_seen_at"),
+            )
             else -> null // ready, pong: nothing for the screens to do
         }
     } catch (e: Exception) {

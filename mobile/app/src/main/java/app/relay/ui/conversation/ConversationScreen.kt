@@ -179,6 +179,7 @@ fun ConversationScreen(
     contactName: String,
     contactInitials: String,
     statusLine: String,
+    online: Boolean,
     state: ConversationState,
     messages: List<MessagePreview>,
     typing: Boolean,
@@ -240,12 +241,16 @@ fun ConversationScreen(
                 title = {
                     // Tapping the name opens the security code for this contact.
                     val statusText = if (keyChanged) "Security code changed" else statusLine
-                    val statusColor = if (keyChanged || state == ConversationState.Offline) Warning else Primary
+                    val statusColor = when {
+                        keyChanged || state == ConversationState.Offline -> Warning
+                        typing || online -> Primary
+                        else -> TextMuted
+                    }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.pressable(onClick = onOpenSecurity),
                     ) {
-                        InitialsAvatar(initials = contactInitials, size = 40.dp)
+                        InitialsAvatar(initials = contactInitials, size = 40.dp, online = online)
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(
@@ -262,7 +267,14 @@ fun ConversationScreen(
                                 transitionSpec = { fadeIn(tween(Motion.FAST_MS)) togetherWith fadeOut(tween(Motion.FAST_MS)) },
                                 label = "status",
                             ) { text ->
-                                Text(text, color = statusColor, fontSize = 12.sp, lineHeight = 16.sp)
+                                Text(
+                                    text,
+                                    color = statusColor,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }

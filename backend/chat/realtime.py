@@ -12,12 +12,14 @@ Events (what the phone receives over the socket):
   chat.keys_low     this account's one-time pre-keys are running low
   chat.revoked      this account was deleted, disabled or moved to another phone; the socket closes (code 4401)
   chat.identity     a contact's identity key changed (new install or new phone); drop the session built on the old key
+  chat.presence     someone this account chats with came online or went offline
 """
 
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
+from django.db import transaction
 
-from .models import Conversation, TypingState
+from .models import Conversation, IdentityChange, SignalIdentity, TypingState
 
 
 def user_group(user_id: int) -> str:
@@ -141,7 +143,8 @@ def notify_identity_changed(user) -> None:
     """
     This account's identity key changed (a new install, or a move to a new phone). Everyone who shares a one-to-one
     chat with it drops the session built on the old key, so the next message is built from the keys it has now.
-    The server cannot change a session on another phone, so it tells that phone to drop its copy.
+    The server cannot change a session on another phone, so it tells that phone to drop its copy. The event is stored
+    (IdentityChange) until that phone acks it, so a phone that is offline gets it on its next connect.
     """
     peers = (
         Conversation.participants.through.objects.filter(conversation__participants=user, conversation__is_group=False)
@@ -149,7 +152,24 @@ def notify_identity_changed(user) -> None:
         .values_list("user_id", flat=True)
         .distinct()
     )
-    publish(list(peers), {"type": "chat.identity", "phone": user.username})
+    for peer_id in list(peers):
+        with transaction.atomic():
+            IdentityChange.objects.filter(recipient_id=peer_id, user=user).delete()
+            change = IdentityChange.objects.create(recipient_id=peer_id, user=user)
+        publish([peer_id], {**identity_event(change), "type": "chat.identity"})
+
+
+def identity_event(change: IdentityChange) -> dict:
+    """
+    The phone acks `change_id` once it has replaced its session with `phone`. `identity_key` is their key now, so a
+    phone that already has a session on it keeps that session. It is null until their new phone publishes its keys.
+    """
+    key = SignalIdentity.objects.filter(user=change.user_id).values_list("identity_key", flat=True).first()
+    return {"type": "identity", "change_id": change.id, "phone": change.user.username, "identity_key": key}
+
+
+def notify_presence(user_ids, event: dict) -> None:
+    publish(user_ids, {**event, "type": "chat.presence"})
 
 
 def set_typing(conversation: Conversation, user, active: bool) -> None:
