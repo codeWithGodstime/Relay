@@ -21,7 +21,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Contacts
-import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
@@ -57,12 +56,13 @@ import app.relay.ui.theme.Surface
 import app.relay.ui.theme.TextMuted
 import app.relay.ui.theme.TextPrimary
 
-enum class ContactsState { Loading, Empty, NoPermission, Populated, Failed }
+enum class ContactsState { Loading, Empty, NoPermission, Populated }
 
 /**
  * Contacts (design screen 7). [onRelay] are device contacts that have a Relay account, and [invite] are
  * the rest. [state] is [ContactsState.Empty] when there are no contacts on Relay. [query] filters both
- * sections by name or number. [errorMessage] is shown under the title when [state] is [ContactsState.Failed].
+ * sections by name or number. [discovered] is false until the server has said who is on Relay: then [invite] is the
+ * whole address book, shown without "Not on Relay" labels.
  */
 @Composable
 fun ContactsScreen(
@@ -70,13 +70,12 @@ fun ContactsScreen(
     onRelay: List<ContactPreview>,
     invite: List<ContactPreview>,
     query: String,
-    errorMessage: String,
+    discovered: Boolean,
     onQueryChange: (String) -> Unit,
     onOpenContact: (ContactPreview) -> Unit,
     /** Starts or opens a chat with a typed number, passed in +234 (E.164) form. */
     onMessageNumber: (String) -> Unit,
     onAddContact: () -> Unit,
-    onRetry: () -> Unit,
     onInviteBySms: () -> Unit,
     onAllowAccess: () -> Unit,
     bottomBar: @Composable () -> Unit,
@@ -134,15 +133,6 @@ fun ContactsScreen(
                         CircularProgressIndicator(color = Primary, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
                     }
                 }
-                ContactsState.Failed -> item {
-                    EmptyState(
-                        icon = Icons.Filled.Error,
-                        title = "Couldn't load contacts",
-                        body = errorMessage.ifBlank { "Something went wrong. Try again." },
-                        actionLabel = "Try again",
-                        onAction = onRetry,
-                    )
-                }
                 ContactsState.NoPermission -> item {
                     EmptyState(
                         icon = Icons.Filled.Lock,
@@ -183,13 +173,21 @@ fun ContactsScreen(
                         if (matchesInvite.isNotEmpty() || !searching) {
                             item {
                                 Spacer(Modifier.height(16.dp))
-                                SectionTitle("Invite to Relay")
+                                SectionTitle(if (discovered) "Invite to Relay" else "Your contacts")
+                                if (!discovered) {
+                                    Text(
+                                        "We'll show who is on Relay once you're online.",
+                                        color = TextMuted,
+                                        fontSize = 14.sp,
+                                        lineHeight = 20.sp,
+                                    )
+                                }
                                 Spacer(Modifier.height(8.dp))
                                 InviteRow(onClick = onInviteBySms)
                                 Spacer(Modifier.height(8.dp))
                             }
                             items(matchesInvite, key = { "invite-${it.phone}" }) { contact ->
-                                InviteContactRow(contact)
+                                InviteContactRow(contact, showBadge = discovered)
                                 HorizontalDivider(color = Border)
                             }
                         }
@@ -264,7 +262,7 @@ private fun OnRelayRow(contact: ContactPreview, onClick: () -> Unit, modifier: M
 }
 
 @Composable
-private fun InviteContactRow(contact: ContactPreview) {
+private fun InviteContactRow(contact: ContactPreview, showBadge: Boolean) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -282,7 +280,7 @@ private fun InviteContactRow(contact: ContactPreview) {
             )
             Text(contact.phone, color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp)
         }
-        StatusBadge(label = "Not on Relay", onRelay = false)
+        if (showBadge) StatusBadge(label = "Not on Relay", onRelay = false)
     }
 }
 

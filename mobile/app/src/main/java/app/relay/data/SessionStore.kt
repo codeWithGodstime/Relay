@@ -28,6 +28,14 @@ class SessionStore(context: Context) {
         get() = prefs.getString(KEY_CONVERSATIONS, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_CONVERSATIONS, value).apply()
 
+    /**
+     * The last contact list from the server, as JSON: everyone from the address book who is on Relay. Lets the contacts
+     * show without internet. Empty until the first sync.
+     */
+    var contactsJson: String
+        get() = prefs.getString(KEY_CONTACTS, "").orEmpty()
+        set(value) = prefs.edit().putString(KEY_CONTACTS, value).apply()
+
     val isSignedIn: Boolean get() = phone.isNotEmpty() && password().isNotEmpty()
 
     fun saveCredentials(phone: String, password: String) {
@@ -53,5 +61,6 @@ class SessionStore(context: Context) {
         const val KEY_NAME = "name"
         const val KEY_PASSWORD = "password"
         const val KEY_CONVERSATIONS = "conversations"
+        const val KEY_CONTACTS = "contacts"
     }
 }

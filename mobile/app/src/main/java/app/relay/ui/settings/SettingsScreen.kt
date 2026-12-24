@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.automirrored.filled.Help
@@ -48,14 +47,13 @@ import app.relay.ui.theme.Surface
 import app.relay.ui.theme.TextMuted
 import app.relay.ui.theme.TextPrimary
 
-/** Settings: profile card, four rows, a red Delete account row, and a red Log out row. */
+/** Settings: profile card, four rows, and a red Delete account row. */
 @Composable
 fun SettingsScreen(
     name: String,
     initials: String,
     phone: String,
     onOpenRow: (String) -> Unit,
-    onLogout: () -> Unit,
     deleting: Boolean,
     onDeleteAccount: () -> Unit,
     bottomBar: @Composable () -> Unit,
@@ -138,18 +136,6 @@ fun SettingsScreen(
                 Icon(Icons.Filled.Delete, contentDescription = null, tint = Error)
                 Spacer(Modifier.width(16.dp))
                 Text(if (deleting) "Deleting account…" else "Delete account", color = Error, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, Border, RoundedCornerShape(16.dp))
-                    .pressable(onClick = onLogout)
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, tint = Error)
-                Spacer(Modifier.width(16.dp))
-                Text("Log out", color = Error, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             }
         }
     }

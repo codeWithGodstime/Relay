@@ -82,7 +82,7 @@ Dark mode is optional. If it is included, it covers Chats and Conversation only.
 | 6 | Chats | Conversation list | Loading (skeleton), empty, populated, offline banner |
 | 7 | Contacts | Find people on Relay, invite the rest | Loading, empty, no permission, no search results |
 | 8 | Conversation | Send and read messages | Loading older messages, empty thread, typing indicator, send failed, offline |
-| 9 | Settings | Profile, log out | Default |
+| 9 | Settings | Profile, delete account | Default |
 | 10 | Error, full screen | Load failure with retry | Error |
 
 Log in reuses screens 2, 3, and 4. Screen 5 appears only for new accounts.
@@ -132,7 +132,7 @@ Design a mobile messaging app called Relay for users in Nigeria. iOS and Android
    - Offline: amber banner "Connecting…" at the top.
 7. Contacts: search field. Section "On Relay" lists contacts. Section "Invite to Relay" has an SMS invite row. States: loading, empty ("No contacts on Relay yet", button "Invite friends"), no permission ("Allow contacts access to find friends", button "Allow access"), and no search results.
 8. Conversation: top bar with back arrow, avatar, name, and status ("Online" or "Last seen today at 9:41 AM"). Date separator "Today". Incoming and outgoing bubbles with time and read ticks. A typing indicator bubble with three dots. Bottom composer with attachment icon, pill field "Message", and round green send button. Show these states: loading older messages (skeleton bubbles), empty thread ("Say hello" with a short line of body text), failed send (red retry icon on the bubble), and offline banner.
-9. Settings: profile card with avatar, name, and "+234 803 123 4567". Rows: Account, Notifications, Privacy, Help. Red "Log out" row at the bottom.
+9. Settings: profile card with avatar, name, and "+234 803 123 4567". Rows: Account, Notifications, Privacy, Help. Red "Delete account" row at the bottom. There is no log out.
 10. Error, full screen: icon, "Couldn't load your chats", a short line of body text, and a primary "Try again" button.
 
 Navigation: bottom tabs appear on Chats, Contacts, and Settings only. Pushed screens use a back arrow in the top bar.
