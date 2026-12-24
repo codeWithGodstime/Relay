@@ -22,9 +22,6 @@ data class ApiConversation(
     val createdAt: String,
 )
 
-/** A number from the address book that is on Relay, by its hash (see hashPhone). [name] is the account's own name. */
-data class ApiContactMatch(val hash: String, val name: String)
-
 /** A message as the server returns it after a send. The server keeps it only until the recipient acks it. */
 data class ApiMessage(
     val id: Long,
@@ -120,9 +117,11 @@ class RelayApi(
         return parseConversation(JSONObject(request("POST", "conversations/", body)))
     }
 
-    /** The signed-in user's contacts, `{id, phone, name}` each. */
-    fun listContacts(): List<ApiUser> {
-        val array = JSONArray(request("GET", "contacts/"))
+    /** The signed-in user's contacts as JSON text, so the phone can keep a copy. Read it with [parseContacts]. */
+    fun contactsJson(): String = request("GET", "contacts/")
+
+    fun parseContacts(json: String): List<ApiUser> {
+        val array = JSONArray(json)
         return List(array.length()) { parseUser(array.getJSONObject(it)) }
     }
 
@@ -136,16 +135,11 @@ class RelayApi(
     }
 
     /**
-     * Asks which of these hashed numbers are on Relay. Only the matches come back, and the server saves them as
-     * contacts. Send at most 1000 hashes per call.
+     * Sends hashed address book numbers. The server saves the ones that are on Relay as contacts, so [contactsJson]
+     * returns them afterwards. Send at most 1000 hashes per call.
      */
-    fun syncContacts(hashes: List<String>): List<ApiContactMatch> {
-        val body = JSONObject().put("hashes", JSONArray(hashes))
-        val matches = JSONObject(request("POST", "contacts/sync/", body)).getJSONArray("matches")
-        return List(matches.length()) {
-            val row = matches.getJSONObject(it)
-            ApiContactMatch(hash = row.getString("hash"), name = row.getString("name"))
-        }
+    fun syncContacts(hashes: List<String>) {
+        request("POST", "contacts/sync/", JSONObject().put("hashes", JSONArray(hashes)))
     }
 
     /** Posts an encrypted message over REST. Used only when the socket is closed; see [RealtimeClient.request]. */

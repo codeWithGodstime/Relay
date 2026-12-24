@@ -196,6 +196,9 @@ The phone reads the address book, turns each number into its +234 form and sends
 only the matches. Hashes that match nobody are not stored. Names in the address book never leave the phone: chats,
 contacts and notes show the saved name, and only someone who is not saved shows under the name they chose.
 
+The contacts screen is built from the address book and the phone's own copy of the last `GET contacts/` answer, so it
+opens without internet. The sync runs in the background when the tab opens, and on the first connect after a failed one.
+
 Limit: there are only about 10 billion possible numbers, so whoever runs the server could work back from a hash to its
 number by trying them all. Hashing keeps the address book out of requests, logs and the database; it is not
 encryption. Closing that gap needs private set intersection or a secure enclave, as Signal uses.

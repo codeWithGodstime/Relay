@@ -43,6 +43,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.mutableStateMapOf
 import app.relay.data.ChatPreview
+import app.relay.data.ContactList
 import app.relay.data.ContactException
 import app.relay.data.ContactPreview
 import app.relay.data.MessagePreview
@@ -52,7 +53,6 @@ import app.relay.data.generatePassword
 import app.relay.data.LOCAL_NETWORK_PERMISSION
 import app.relay.data.hasContactsPermission
 import app.relay.data.needsLocalNetworkPermission
-import app.relay.data.readDeviceContacts
 import app.relay.data.api.ApiConversation
 import app.relay.data.api.ApiException
 import app.relay.data.formatNgPhone
@@ -224,8 +224,7 @@ fun RelayApp() {
         Step.Main -> MainShell(
             repo = repo,
             freshAccount = freshAccount,
-            onLogout = {
-                repo.signOut()
+            onAccountDeleted = {
                 phone = ""
                 step = Step.Phone
             },
@@ -236,7 +235,7 @@ fun RelayApp() {
 
 /** Bottom tabs plus the conversation view. Everything is loaded from the backend. */
 @Composable
-private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: () -> Unit) {
+private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDeleted: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -253,12 +252,11 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
     var chatsState by remember { mutableStateOf(ChatsState.Loading) }
     var reloadKey by remember { mutableIntStateOf(0) }
 
-    // Saved contacts from the server, plus the device sync results (on Relay and invite).
-    var contacts by remember { mutableStateOf<List<ContactPreview>>(emptyList()) }
-    var syncedOnRelay by remember { mutableStateOf<List<ContactPreview>>(emptyList()) }
-    var syncedInvite by remember { mutableStateOf<List<ContactPreview>>(emptyList()) }
+    // The address book and who in it is on Relay, both read from this phone. Null until first read.
+    var contactList by remember { mutableStateOf<ContactList?>(null) }
     var contactsState by remember { mutableStateOf(ContactsState.Loading) }
-    var contactsError by remember { mutableStateOf("") }
+    // True once the server has answered a contact sync since the shell opened.
+    var contactsSynced by remember { mutableStateOf(false) }
     var contactsKey by remember { mutableIntStateOf(0) }
     var addingContact by remember { mutableStateOf(false) }
     var addSaving by remember { mutableStateOf(false) }
@@ -354,6 +352,8 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                 // The socket is back after a drop: the chats list may have failed to load, so try once more.
                 is RealtimeEvent.Connected -> {
                     repo.kickOutbox() // messages that were waiting for the connection go out now
+                    // Contact discovery waits for the connection too, then runs in the background.
+                    if (!contactsSynced && hasContactsPermission(context)) contactsKey++
                     if (chatsState == ChatsState.Offline) reloadKey++ else refreshPreviews()
                 }
                 is RealtimeEvent.KeysLow -> background { repo.maintainKeys() }
@@ -401,30 +401,25 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
             .onFailure { chatsState = ChatsState.Offline }
     }
 
-    // Syncs the device address book with Relay and loads the saved contacts. Runs when the Contacts
-    // tab opens, on retry, and after the permission answer. Key 0 is the first composition, which
-    // skips it so that sign-in does not read the address book.
+    // Shows the contacts from this phone at once, then asks the server in the background who is on Relay. A failed
+    // sync changes nothing on screen; it runs again on the next connect. Runs when the Contacts tab opens, on the
+    // first connect, and after the permission answer. Key 0 is the first composition.
     LaunchedEffect(contactsKey) {
         if (contactsKey == 0) return@LaunchedEffect
         if (!hasContactsPermission(context)) {
             contactsState = ContactsState.NoPermission
             return@LaunchedEffect
         }
-        contactsState = ContactsState.Loading
-        background {
-            repo.refreshSavedNames()
-            val sync = repo.syncDeviceContacts(readDeviceContacts(context))
-            sync to repo.loadContacts()
-        }.onSuccess { (sync, saved) ->
-            syncedOnRelay = sync.onRelay
-            syncedInvite = sync.invite
-            contacts = saved
-            contactsState = if (mergeOnRelay(sync.onRelay, saved).isEmpty()) ContactsState.Empty else ContactsState.Populated
-            refreshPreviews() // the chats show the saved names too, once contacts access is given
-        }.onFailure {
-            contactsError = it.userMessage()
-            contactsState = ContactsState.Failed
+        suspend fun showContacts() {
+            background { repo.loadContacts() }.onSuccess {
+                contactList = it
+                contactsState = if (it.discovered && it.onRelay.isEmpty()) ContactsState.Empty else ContactsState.Populated
+            }
         }
+        showContacts()
+        refreshPreviews() // the chats show the saved names too, once contacts access is given
+        contactsSynced = background { repo.syncContacts() }.isSuccess
+        if (contactsSynced) showContacts()
     }
 
     fun selectTab(next: MainTab) {
@@ -479,10 +474,10 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                 )
                 MainTab.Contacts -> ContactsScreen(
                     state = contactsState,
-                    onRelay = mergeOnRelay(syncedOnRelay, contacts),
-                    invite = syncedInvite,
+                    onRelay = contactList?.onRelay.orEmpty(),
+                    invite = contactList?.invite.orEmpty(),
+                    discovered = contactList?.discovered == true,
                     query = contactQuery,
-                    errorMessage = contactsError,
                     onQueryChange = { contactQuery = it },
                     onOpenContact = { contact: ContactPreview ->
                         openByNumber(normalizeNgPhone(contact.phone) ?: contact.phone)
@@ -492,7 +487,6 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                         addError = null
                         addingContact = true
                     },
-                    onRetry = { contactsKey++ },
                     onInviteBySms = { /* SMS invites are not built yet. */ },
                     onAllowAccess = { permissionLauncher.launch(Manifest.permission.READ_CONTACTS) },
                     bottomBar = bottomBar,
@@ -502,13 +496,12 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                     initials = initialsOf(repo.myName),
                     phone = formatNgPhone(repo.myPhone),
                     onOpenRow = { /* Settings sub-screens are not built yet. */ },
-                    onLogout = onLogout,
                     deleting = deleting,
                     onDeleteAccount = {
                         deleting = true
                         scope.launch {
                             background { repo.deleteAccount() }
-                                .onSuccess { onLogout() }
+                                .onSuccess { onAccountDeleted() }
                                 .onFailure {
                                     deleting = false
                                     Toast.makeText(context, it.userMessage(), Toast.LENGTH_LONG).show()
@@ -573,8 +566,18 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onLogout: ()
                                 addSaving = false
                                 addingContact = false
                                 // Show the new contact straight away, without waiting for a reload.
-                                contacts = contacts.filterNot { it.phone == saved.phone } + saved
+                                val list = contactList ?: ContactList(emptyList(), emptyList(), discovered = false)
+                                contactList = list.copy(
+                                    onRelay = (list.onRelay.filterNot { it.phone == saved.phone } + saved)
+                                        .sortedBy { it.name.lowercase() },
+                                    invite = list.invite.filterNot { it.phone == saved.phone },
+                                )
                                 contactsState = ContactsState.Populated
+                                // Sync, so the copy kept on this phone has the new contact as well.
+                                contactsSynced = false
+                                scope.launch {
+                                    contactsSynced = background { repo.syncContacts() }.isSuccess
+                                }
                             }
                             .onFailure {
                                 addSaving = false
@@ -785,10 +788,3 @@ private const val KEY_RETRY_FIRST_MS = 2_000L
 private const val KEY_RETRY_MAX_MS = 30_000L
 private const val TYPING_TTL_MS = 6_000L
 private const val TYPING_SEND_INTERVAL_MS = 3_000L
-
-/** Contacts on Relay: the synced matches plus saved contacts not already in them, by name. */
-private fun mergeOnRelay(synced: List<ContactPreview>, saved: List<ContactPreview>): List<ContactPreview> {
-    fun digits(phone: String) = phone.filter { it.isDigit() }
-    val extra = saved.filter { s -> synced.none { digits(it.phone) == digits(s.phone) } }
-    return (synced + extra).sortedBy { it.name.lowercase() }
-}

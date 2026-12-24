@@ -39,8 +39,11 @@ import org.json.JSONObject
 /** A contact call failed. The message is written for the user and can be shown as is. */
 class ContactException(message: String) : Exception(message)
 
-/** Result of matching device contacts: numbers on Relay, and numbers that are not. */
-data class ContactSync(val onRelay: List<ContactPreview>, val invite: List<ContactPreview>)
+/**
+ * The contacts screen's lists: people on Relay, and address book numbers that are not. [discovered] is false until the
+ * first sync with the server has worked. Until then nobody knows who is on Relay, and everyone is in [invite].
+ */
+data class ContactList(val onRelay: List<ContactPreview>, val invite: List<ContactPreview>, val discovered: Boolean)
 
 /** Largest number of phones the server accepts in one `contacts/sync/` call. */
 const val SYNC_BATCH_SIZE = 1000
@@ -127,6 +130,7 @@ class RelayRepository(context: Context) {
 
     private fun wipeEncryption() {
         session.conversationsJson = ""
+        session.contactsJson = ""
         presence.value = emptyMap()
         e2ee.wipe()
         store.wipe()
@@ -152,11 +156,6 @@ class RelayRepository(context: Context) {
         session.name = user.name
         session.phone = user.phone
         e2ee.prepareKeys()
-    }
-
-    fun signOut() {
-        session.clear()
-        wipeEncryption()
     }
 
     /** The chats tab. Each preview is the newest message this phone has stored, so no request is needed for it. */
@@ -200,8 +199,27 @@ class RelayRepository(context: Context) {
         return savedNames?.get(phone)
     }
 
-    /** The signed-in user's saved contacts from the server. */
-    fun loadContacts(): List<ContactPreview> = api.listContacts().map { it.toContactPreview() }
+    /** The address book and who in it is on Relay, as of the last [syncContacts]. Read from this phone, so it works offline. */
+    fun loadContacts(): ContactList {
+        refreshSavedNames()
+        val saved = session.contactsJson
+        val accounts = if (saved.isEmpty()) emptyList() else api.parseContacts(saved)
+        val phonesOnRelay = accounts.map { it.phone }.toSet()
+        val invite = readDeviceContacts(appContext)
+            .filter { it.phoneE164 != session.phone && it.phoneE164 !in phonesOnRelay }
+            .map {
+                ContactPreview(
+                    name = it.name.ifEmpty { formatNgPhone(it.phoneE164) },
+                    initials = initialsOf(it.name),
+                    phone = formatNgPhone(it.phoneE164),
+                )
+            }
+        return ContactList(
+            onRelay = accounts.map { it.toContactPreview() }.sortedBy { it.name.lowercase() },
+            invite = invite.sortedBy { it.name.lowercase() },
+            discovered = saved.isNotEmpty(),
+        )
+    }
 
     /**
      * Adds a contact by number. Accepts the same formats as sign-up and returns the saved contact.
@@ -219,35 +237,16 @@ class RelayRepository(context: Context) {
     }
 
     /**
-     * Finds which address book numbers are on Relay. Only a hash of each number is sent, at most [SYNC_BATCH_SIZE] per
-     * call. Returns the numbers on Relay and the rest, each under the name saved on this phone.
-     * Throws [ContactException] with a message to show.
+     * Finds which address book numbers are on Relay and keeps the answer on this phone for [loadContacts]. Only a hash
+     * of each number is sent, at most [SYNC_BATCH_SIZE] per call. Throws [ApiException] when the server cannot be
+     * reached; the last answer is kept.
      */
-    fun syncDeviceContacts(contacts: List<DeviceContact>): ContactSync {
-        val others = contacts.filter { it.phoneE164 != session.phone }
-        val onRelay = mutableListOf<ContactPreview>()
-        val invite = mutableListOf<ContactPreview>()
-        val matches = try {
-            others.map { hashPhone(it.phoneE164) }.chunked(SYNC_BATCH_SIZE)
-                .flatMap { api.syncContacts(it) }
-                .associateBy { it.hash }
-        } catch (e: ApiException) {
-            throw ContactException(contactErrorMessage(e))
-        }
-        for (contact in others) {
-            val match = matches[hashPhone(contact.phoneE164)]
-            val name = contact.name.trim().ifEmpty { match?.name?.trim().orEmpty() }
-            val preview = ContactPreview(
-                name = name.ifEmpty { formatNgPhone(contact.phoneE164) },
-                initials = initialsOf(name),
-                phone = formatNgPhone(contact.phoneE164),
-            )
-            if (match != null) onRelay += preview else invite += preview
-        }
-        return ContactSync(
-            onRelay = onRelay.sortedBy { it.name.lowercase() },
-            invite = invite.sortedBy { it.name.lowercase() },
-        )
+    fun syncContacts() {
+        readDeviceContacts(appContext).filter { it.phoneE164 != session.phone }
+            .map { hashPhone(it.phoneE164) }
+            .chunked(SYNC_BATCH_SIZE)
+            .forEach { api.syncContacts(it) }
+        session.contactsJson = api.contactsJson()
     }
 
     /** Raw conversations for the chats tab and for finding an existing chat. */
