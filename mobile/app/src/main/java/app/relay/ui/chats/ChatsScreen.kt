@@ -1,12 +1,17 @@
 package app.relay.ui.chats
 
+import app.relay.ui.theme.PrimarySoft
+import app.relay.ui.theme.CardShape
+import app.relay.ui.common.UnreadBadge
+import app.relay.ui.common.RelayIconButton
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -28,9 +33,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -38,7 +40,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,7 +52,6 @@ import app.relay.ui.common.pressable
 import app.relay.ui.common.shimmer
 import app.relay.ui.common.shimmerProgress
 import app.relay.ui.theme.Background
-import app.relay.ui.theme.Border
 import app.relay.ui.theme.Primary
 import app.relay.ui.theme.TextMuted
 import app.relay.ui.theme.TextPrimary
@@ -59,7 +59,7 @@ import app.relay.ui.theme.Warning
 
 enum class ChatsState { Loading, Empty, Populated, Offline }
 
-/** Conversation list. Bottom tabs are passed in so the shell owns navigation. */
+/** Conversation list. The shell draws the bottom tabs below it. */
 @Composable
 fun ChatsScreen(
     state: ChatsState,
@@ -70,7 +70,6 @@ fun ChatsScreen(
     onNewChat: () -> Unit,
     onSearch: () -> Unit,
     onFindContacts: () -> Unit,
-    bottomBar: @Composable () -> Unit,
 ) {
     Scaffold(
         containerColor = Background,
@@ -78,23 +77,27 @@ fun ChatsScreen(
             TopAppBar(
                 title = { Text("Chats", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.SemiBold) },
                 actions = {
-                    IconButton(onClick = onSearch) { Icon(Icons.Filled.Search, contentDescription = "Search chats") }
-                    IconButton(onClick = onNewChat) { Icon(Icons.Filled.Edit, contentDescription = "New chat") }
+                    RelayIconButton(Icons.Filled.Search, contentDescription = "Search chats", onClick = onSearch)
+                    RelayIconButton(Icons.Filled.Edit, contentDescription = "New chat", onClick = onNewChat)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Background),
             )
         },
-        bottomBar = bottomBar,
     ) { padding ->
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             AnimatedVisibility(
                 visible = state == ChatsState.Offline,
-                enter = expandVertically(tween(Motion.BASE_MS)) + fadeIn(tween(Motion.BASE_MS)),
-                exit = shrinkVertically(tween(Motion.BASE_MS)) + fadeOut(tween(Motion.FAST_MS)),
+                enter = expandVertically(Motion.ease()) + fadeIn(Motion.ease()),
+                exit = shrinkVertically(Motion.ease()) + fadeOut(Motion.ease(Motion.FAST_MS)),
             ) {
                 ConnectingBanner()
             }
-            when (state) {
+            // The skeleton melts into the real rows. Going offline keeps the same list, so it does not fade.
+            Crossfade(
+                targetState = if (state == ChatsState.Offline) ChatsState.Populated else state,
+                animationSpec = Motion.ease(),
+                label = "chats",
+            ) { shown -> when (shown) {
                 ChatsState.Loading -> SkeletonRows()
                 ChatsState.Empty -> EmptyState(
                     icon = Icons.AutoMirrored.Filled.Chat,
@@ -103,7 +106,10 @@ fun ChatsScreen(
                     actionLabel = "Find contacts",
                     onAction = onFindContacts,
                 )
-                ChatsState.Populated, ChatsState.Offline -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                ChatsState.Populated, ChatsState.Offline -> LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                ) {
                     items(chats, key = { it.conversationId }) { chat ->
                         ChatRow(
                             chat = chat,
@@ -111,14 +117,9 @@ fun ChatsScreen(
                             onClick = { onOpenChat(chat) },
                             modifier = Modifier.animateItem(),
                         )
-                        // Inset divider: it starts after the avatar, the way messaging lists do.
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 84.dp),
-                            color = Border,
-                        )
                     }
                 }
-            }
+            } }
         }
     }
 }
@@ -129,7 +130,7 @@ private fun ConnectingBanner() {
         modifier = Modifier
             .fillMaxWidth()
             .height(40.dp)
-            .background(Warning.copy(alpha = 0.15f))
+            .background(Warning.copy(alpha = 0.08f))
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -138,21 +139,33 @@ private fun ConnectingBanner() {
 }
 
 /**
- * 72dp row: avatar, name, preview, time, unread badge. Unread rows make the name and preview bolder.
- * The badge pops in when a message arrives. The row squeezes slightly on press.
+ * 72dp row: avatar, name, preview, time, unread badge. A chat with unread messages sits on a soft green card, with a
+ * bolder name and preview and the number missed. The card eases in when a message arrives and out once it is read.
  */
 @Composable
 private fun ChatRow(chat: ChatPreview, online: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val unread = chat.unread > 0
+    val highlight by animateColorAsState(
+        targetValue = if (unread) PrimarySoft else PrimarySoft.copy(alpha = 0f),
+        animationSpec = Motion.ease(Motion.SLOW_MS),
+        label = "unread-row",
+    )
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 2.dp)
+            .pressable(shape = CardShape, onClick = onClick)
+            .background(highlight)
             .height(72.dp)
-            .pressable(onClick = onClick)
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        InitialsAvatar(initials = chat.initials, size = 52.dp, online = online)
+        InitialsAvatar(
+            initials = chat.initials,
+            size = 52.dp,
+            online = online,
+            container = if (unread) Background else PrimarySoft,
+        )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -160,7 +173,7 @@ private fun ChatRow(chat: ChatPreview, online: Boolean, onClick: () -> Unit, mod
                 color = TextPrimary,
                 fontSize = 16.sp,
                 lineHeight = 24.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = if (unread) FontWeight.Bold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -183,23 +196,8 @@ private fun ChatRow(chat: ChatPreview, online: Boolean, onClick: () -> Unit, mod
                 lineHeight = 16.sp,
                 fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
             )
-            AnimatedVisibility(
-                visible = unread,
-                enter = scaleIn(Motion.pop(), initialScale = 0.4f) + fadeIn(),
-                exit = fadeOut(),
-            ) {
-                Column(horizontalAlignment = Alignment.End) {
-                    Spacer(Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(width = 22.dp, height = 22.dp)
-                            .background(Primary, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(chat.unread.toString(), color = Background, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
+            Spacer(Modifier.height(4.dp))
+            UnreadBadge(chat.unread)
         }
     }
 }
@@ -211,7 +209,7 @@ private fun SkeletonRows() {
     Column {
         repeat(6) {
             Row(
-                modifier = Modifier.fillMaxWidth().height(72.dp).padding(horizontal = 16.dp),
+                modifier = Modifier.fillMaxWidth().height(72.dp).padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(52.dp).shimmer(progress, CircleShape))

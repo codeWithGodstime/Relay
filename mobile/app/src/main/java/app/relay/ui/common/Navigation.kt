@@ -1,5 +1,9 @@
 package app.relay.ui.common
 
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.getValue
+import androidx.compose.material3.BadgedBox
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,15 +41,27 @@ enum class MainTab(val label: String, val icon: ImageVector) {
     Settings("Settings", Icons.Filled.Settings),
 }
 
-/** Bottom tabs. Shown on Chats, Contacts, and Settings only. */
+/** Bottom tabs. Shown on Chats, Contacts, and Settings only. [unread] is the number of unread messages in all chats. */
 @Composable
-fun RelayBottomBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
+fun RelayBottomBar(selected: MainTab, unread: Int, onSelect: (MainTab) -> Unit) {
     NavigationBar(containerColor = Background) {
         MainTab.entries.forEach { tab ->
+            val scale by animateFloatAsState(if (tab == selected) 1.08f else 1f, Motion.pop(), label = "tab-icon")
             NavigationBarItem(
                 selected = tab == selected,
                 onClick = { onSelect(tab) },
-                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                icon = {
+                    BadgedBox(badge = { if (tab == MainTab.Chats) UnreadBadge(unread) }) {
+                        Icon(
+                            tab.icon,
+                            contentDescription = null, // the label already says it
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            },
+                        )
+                    }
+                },
                 label = { Text(tab.label, fontSize = 14.sp, fontWeight = FontWeight.Medium) },
                 colors = NavigationBarItemDefaults.colors(
                     selectedIconColor = Primary,

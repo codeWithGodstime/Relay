@@ -4,7 +4,7 @@ Working name: **Relay**, a 1:1 and group messaging app for Nigerian mobile numbe
 
 ## 1. Principles
 
-- **Calm:** lots of white space, one accent colour, no decoration for its own sake.
+- **Calm:** lots of white space, one muted accent colour, soft corners, no decoration for its own sake.
 - **Familiar:** patterns people already know from messaging apps, without copying anyone's brand.
 - **Mobile first:** design at 390 x 844.
 - **Every screen has its states:** loading, empty, error, and offline.
@@ -15,17 +15,17 @@ Working name: **Relay**, a 1:1 and group messaging app for Nigerian mobile numbe
 
 | Token | Hex | Use |
 |---|---|---|
-| `primary` | #0B7A4B | Buttons, links, outgoing bubbles, unread badge |
-| `primary-pressed` | #086139 | Pressed state |
-| `primary-soft` | #E7F4EE | Empty-state icon background, selected rows |
-| `bg` | #FFFFFF | Screen background |
-| `surface` | #F5F7F6 | Input fill, incoming bubbles, cards |
-| `border` | #E4E7EC | Dividers, input borders |
-| `text` | #101828 | Headings and body |
-| `text-muted` | #667085 | Secondary text, timestamps, previews |
-| `error` | #D92D20 | Errors, failed sends, destructive actions |
-| `success` | #12B76A | Online dot, read ticks |
-| `warning` | #F79009 | Offline and connecting banner |
+| `primary` | #327A5A | Buttons, links, outgoing bubbles, unread badge |
+| `primary-pressed` | #2A684C | Pressed state |
+| `primary-soft` | #EAF3EE | Empty-state icon background, selected rows, chats with unread messages |
+| `bg` | #FCFDFC | Screen background |
+| `surface` | #F2F6F4 | Input fill, incoming bubbles, cards |
+| `border` | #E6ECE9 | Dividers, input borders |
+| `text` | #26322C | Headings and body |
+| `text-muted` | #616E67 | Secondary text, timestamps, previews |
+| `error` | #BE4B42 | Errors, failed sends, destructive actions |
+| `success` | #5DB592 | Online dot, read ticks |
+| `warning` | #8F5C10 | Offline and connecting banner |
 
 Dark mode is optional. If it is included, it covers Chats and Conversation only.
 
@@ -42,28 +42,34 @@ Dark mode is optional. If it is included, it covers Chats and Conversation only.
 ### Spacing, shape, and motion
 
 - **Spacing:** 4px grid. Use 4, 8, 12, 16, 24, 32, 48. Screen side margin is 16.
-- **Radius:** 12 for buttons and inputs, 16 for cards and bubbles, full for avatars and chips.
+- **Radius:** full for buttons, avatars and chips, 18 for inputs, 24 for cards and chat rows, 22 for bubbles.
 - **Elevation:** none, except the floating button and bottom sheets: `0 4 16 rgba(16,24,40,0.12)`.
 - **Icons:** outline style, 24px, 2px stroke.
 - **Touch target:** 48px minimum.
-- **Motion:** 200ms ease-out. Skeleton shimmer runs 1.2s.
+- **Motion:** soft and unhurried, on the curve `cubic-bezier(0.3, 0, 0.1, 1)`: 200ms for colour, 320ms for fades and tabs, 420ms for screens.
+  - A pushed screen glides in from the right while the one below drifts left 20% and dims. Back reverses it.
+  - Tabs cross-fade with a small slide towards the chosen one. The tab bar stays still.
+  - Every tappable thing squeezes softly while pressed (rows and buttons to 97%, icon buttons to 86%).
+  - Skeleton shimmer runs 1.1s.
 
 ## 3. Components
 
 | Component | Spec |
 |---|---|
-| **Button, primary** | 52px tall, full width, `primary` fill, white label 16/600. Disabled: 40% opacity. |
-| **Button, outline** | 52px, 1px `primary` border, `primary` label. |
+| **Button, primary** | 52px tall, full width, pill shaped, `primary` fill, white label 16/600. Disabled: 40% opacity. |
+| **Button, outline** | 52px, pill shaped, 1px `border` outline, `primary` label. |
 | **Text link** | `primary`, 14/500. |
-| **Input** | 52px, `surface` fill, 1px `border`. Focus: 2px `primary` border. Error: 2px `error` border plus red helper text. |
+| **Input** | 52px, `surface` fill, 1.5px `border` outline. Focus: `primary` at 60%. Error: `error` outline plus red helper text. |
 | **Phone input** | Fixed "+234" prefix box on the left (no country picker), number field on the right. |
 | **OTP input** | Six 48 x 56 boxes, 8px gap. Filled boxes get a `primary` border. Wrong code turns all six `error`. |
 | **Avatar** | Circle, sizes 40 / 56 / 96. Initials on `primary-soft` when there is no photo. |
-| **Chat row** | 72px tall. Avatar, name (16/600), preview (14 muted, one line), time (12 muted), unread badge (`primary`, white number). |
-| **Message bubble** | Max 75% width, 16 radius, 4 radius on the tail corner. Outgoing: `primary` with white text. Incoming: `surface` with `text`. Time and ticks at 12 muted. |
+| **Chat row** | 72px tall. Avatar, name (16/600), preview (14 muted, one line), time (12 muted). No dividers. |
+| **Chat row, unread** | `primary-soft` card behind the row, name 700, preview in `text`, time in `primary`, and a badge with the number missed ("99+" at most). |
+| **Unread line** | In a conversation, above the first message missed: "3 unread messages" in a `primary-soft` pill between two hairlines. Goes away when the user replies. |
+| **Message bubble** | Max 78% width, 22 radius, 8 radius on the tail corner. Outgoing: `primary` with white text. Incoming: `surface` with `text`. Time and ticks at 12 muted. |
 | **Composer** | Bottom bar, attachment icon, pill text field "Message", 44px round `primary` send button. |
 | **Top bar** | 56px. Back arrow or title. Right-side action icons. |
-| **Bottom tab bar** | Three tabs: Chats, Contacts, Settings. Active tab uses `primary`. |
+| **Bottom tab bar** | Three tabs: Chats, Contacts, Settings. Active tab uses `primary`. Chats carries a badge with all unread messages. |
 | **Empty state** | Centred 64px icon in a `primary-soft` circle, title (Section), one line of body (Body, muted), optional primary button. |
 | **Skeleton** | `surface` blocks with shimmer, same shape and size as the real content. |
 | **Banner** | Full width, 40px. `warning` for connecting or offline, `error` for failures. |
@@ -111,7 +117,7 @@ Design a mobile messaging app called Relay for users in Nigeria. iOS and Android
 
 **Design system**
 - Font: Inter. Titles 28/34 semibold, section headers 20/26 semibold, body 16/24, labels 14/20 medium, meta 12/16.
-- Colours: primary #0B7A4B, primary pressed #086139, primary soft #E7F4EE, background #FFFFFF, surface #F5F7F6, border #E4E7EC, text #101828, muted text #667085, error #D92D20, success #12B76A, warning #F79009.
+- Colours: primary #327A5A, primary pressed #2A684C, primary soft #EAF3EE, background #FCFDFC, surface #F2F6F4, border #E6ECE9, text #26322C, muted text #616E67, error #BE4B42, success #5DB592, warning #8F5C10.
 - Outgoing message bubble: primary with white text. Incoming bubble: surface with dark text.
 - Corner radius: 12px for buttons and inputs, 16px for cards and bubbles, fully round avatars.
 - Buttons: 52px tall, full width. Inputs: 52px, 1px border, 2px green border on focus.

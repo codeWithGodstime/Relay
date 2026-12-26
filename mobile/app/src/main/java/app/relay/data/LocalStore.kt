@@ -39,6 +39,8 @@ data class StoredMessage(
     val localId: Long? = null,
     val state: Int = MessageState.SENT,
     val peerPhone: String? = null,
+    /** False for a received message until its chat is opened. */
+    val seen: Boolean = true,
 )
 
 /**
@@ -52,7 +54,7 @@ data class StoredReaction(val messageId: Long, val userId: Long, val emoji: Stri
  * so this database is the only history there is. It also holds the outbox: messages typed here that are not
  * delivered yet. It is wiped on sign-out and when another account signs in.
  */
-class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "relay.db", null, 2) {
+class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "relay.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -65,7 +67,8 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
                 "created_at_ms INTEGER NOT NULL, " +
                 "local_id INTEGER, " +
                 "state INTEGER NOT NULL DEFAULT 0, " +
-                "peer_phone TEXT)",
+                "peer_phone TEXT, " +
+                "seen INTEGER NOT NULL DEFAULT 1)",
         )
         db.execSQL("CREATE INDEX messages_by_conversation ON messages (conversation_id, created_at_ms)")
         db.execSQL(
@@ -78,24 +81,29 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
         )
     }
 
-    /** Version 2 adds the outbox columns. The history is kept. */
+    /** Version 2 adds the outbox columns, version 3 the seen flag. The history is kept, and counts as seen. */
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE messages ADD COLUMN local_id INTEGER")
             db.execSQL("ALTER TABLE messages ADD COLUMN state INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE messages ADD COLUMN peer_phone TEXT")
         }
+        if (oldVersion < 3) db.execSQL("ALTER TABLE messages ADD COLUMN seen INTEGER NOT NULL DEFAULT 1")
     }
 
     fun message(id: Long): StoredMessage? = readableDatabase
         .query("messages", null, "id = ?", arrayOf(id.toString()), null, null, null)
         .use { cursor -> if (cursor.moveToFirst()) cursor.toMessage() else null }
 
-    /** Fills in a message that was unreadable before. It keeps its place in the thread. */
-    fun setText(id: Long, text: String) {
+    /**
+     * Fills in a message that was unreadable before. It keeps its place in the thread. With [unread] it counts as new
+     * again, because the reader has only seen its placeholder.
+     */
+    fun setText(id: Long, text: String, unread: Boolean) {
         val values = ContentValues().apply {
             put("text", text)
             put("state", MessageState.SENT)
+            if (unread) put("seen", 0)
         }
         writableDatabase.update("messages", values, "id = ?", arrayOf(id.toString()))
     }
@@ -110,6 +118,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
         if (message.localId == null) putNull("local_id") else put("local_id", message.localId)
         put("state", message.state)
         if (message.peerPhone == null) putNull("peer_phone") else put("peer_phone", message.peerPhone)
+        put("seen", if (message.seen) 1 else 0)
     }
 
     private fun Cursor.toMessage() = StoredMessage(
@@ -122,6 +131,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
         localId = if (isNull(getColumnIndexOrThrow("local_id"))) null else getLong(getColumnIndexOrThrow("local_id")),
         state = getInt(getColumnIndexOrThrow("state")),
         peerPhone = if (isNull(getColumnIndexOrThrow("peer_phone"))) null else getString(getColumnIndexOrThrow("peer_phone")),
+        seen = getInt(getColumnIndexOrThrow("seen")) != 0,
     )
 
     /**
@@ -171,6 +181,23 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
             null, null, "created_at_ms DESC, abs(id) DESC", "1",
         )
         .use { cursor -> if (cursor.moveToFirst()) cursor.toMessage() else null }
+
+    /** How many received messages of a conversation have not been seen yet. */
+    fun unreadCount(conversationId: Long): Int = readableDatabase
+        .rawQuery("SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND seen = 0", arrayOf(conversationId.toString()))
+        .use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+
+    /** Marks every message of a conversation as seen. Returns the ids that were not, oldest first. */
+    @Synchronized
+    fun markSeen(conversationId: Long): List<Long> {
+        val db = writableDatabase
+        val where = "conversation_id = ? AND seen = 0"
+        val args = arrayOf(conversationId.toString())
+        val ids = db.query("messages", arrayOf("id"), where, args, null, null, "created_at_ms, abs(id)")
+            .use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getLong(0)) } }
+        if (ids.isNotEmpty()) db.update("messages", ContentValues().apply { put("seen", 1) }, where, args)
+        return ids
+    }
 
     /** The oldest message still waiting to be delivered (pending or waiting), or null. */
     fun nextUnsent(): StoredMessage? = readableDatabase

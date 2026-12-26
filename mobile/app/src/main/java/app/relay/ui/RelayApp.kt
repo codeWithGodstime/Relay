@@ -1,5 +1,14 @@
 package app.relay.ui
 
+import app.relay.ui.theme.Background
+import app.relay.ui.common.recede
+import app.relay.data.UnreadMark
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.background
 import android.Manifest
 import android.net.ConnectivityManager
 import android.net.Network
@@ -9,8 +18,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -135,11 +142,11 @@ fun RelayApp() {
             val forward = targetState.ordinal > initialState.ordinal
             val direction = if (forward) 1 else -1
             (
-                slideInHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it / 6 * direction } +
-                    fadeIn(tween(Motion.BASE_MS))
+                slideInHorizontally(Motion.ease(Motion.SLOW_MS)) { it / 5 * direction } +
+                    fadeIn(Motion.ease(Motion.SLOW_MS))
                 ) togetherWith (
-                slideOutHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { -it / 6 * direction } +
-                    fadeOut(tween(Motion.FAST_MS))
+                slideOutHorizontally(Motion.ease(Motion.SLOW_MS)) { -it / 5 * direction } +
+                    fadeOut(Motion.ease())
                 )
         },
         label = "onboarding",
@@ -319,35 +326,26 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
         onDispose { runCatching { connectivity.unregisterNetworkCallback(callback) } }
     }
 
-    // A chat that is not in the list yet loads the list once.
-    LaunchedEffect(Unit) {
-        repo.threadChanges.collect { id ->
-            val chat = chats.firstOrNull { it.conversationId == id }
-            if (chat == null) {
-                reloadKey++
-            } else {
-                runCatching { repo.latestPreview(id) }.getOrNull()?.let { latest ->
-                    chats = listOf(chat.copy(preview = latest.text, time = latest.time)) +
-                        chats.filterNot { it.conversationId == id }
-                }
-            }
+    // Moves a chat to the top with its newest stored message and its unread count. A chat that is not in the list yet
+    // loads the list once.
+    suspend fun bringUp(id: Long) {
+        val chat = chats.firstOrNull { it.conversationId == id }
+        if (chat == null) {
+            reloadKey++
+            return
         }
+        val latest = runCatching { repo.latestPreview(id) }.getOrNull() ?: return
+        val unread = runCatching { repo.unreadCount(id) }.getOrDefault(chat.unread)
+        chats = listOf(chat.copy(preview = latest.text, time = latest.time, unread = unread)) +
+            chats.filterNot { it.conversationId == id }
     }
+
+    LaunchedEffect(Unit) { repo.threadChanges.collect { id -> bringUp(id) } }
     LaunchedEffect(Unit) {
         repo.realtime.events.collect { event ->
             when (event) {
-                is RealtimeEvent.Message -> {
-                    val chat = chats.firstOrNull { it.conversationId == event.conversationId }
-                    if (chat == null) {
-                        reloadKey++ // a thread this list does not have yet: load the list once
-                    } else {
-                        // The socket has already stored the message (see RelayRepository.storeDelivery). Preview the newest stored one.
-                        runCatching { repo.latestPreview(chat.conversationId) }.getOrNull()?.let { latest ->
-                            val updated = chat.copy(preview = latest.text, time = latest.time)
-                            chats = listOf(updated) + chats.filterNot { it.conversationId == chat.conversationId }
-                        }
-                    }
-                }
+                // The socket has already stored the message (see RelayRepository.storeDelivery).
+                is RealtimeEvent.Message -> bringUp(event.conversationId)
                 is RealtimeEvent.Conversation -> reloadKey++
                 // The socket is back after a drop: the chats list may have failed to load, so try once more.
                 is RealtimeEvent.Connected -> {
@@ -428,8 +426,6 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
         tab = next
     }
 
-    val bottomBar: @Composable () -> Unit = { RelayBottomBar(selected = tab, onSelect = { selectTab(it) }) }
-
     val focusManager = LocalFocusManager.current
     fun openConversation(chat: ChatPreview) {
         focusManager.clearFocus() // otherwise the keyboard keeps typing into the search field behind the chat
@@ -454,11 +450,19 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
     }
     BackHandler(enabled = openChat != null) { openChat = null }
 
-    // The overlays (a conversation, and adding a contact) slide in over the tabs. The tabs cross-fade.
-    Box(modifier = Modifier.fillMaxSize()) {
+    // The overlays (a conversation, and adding a contact) glide in over the tabs, which drift back behind them. The tabs
+    // cross-fade with a small slide towards the one chosen. The bar stays put, so its marker moves smoothly.
+    Box(modifier = Modifier.fillMaxSize().background(Background)) {
+        Column(modifier = Modifier.fillMaxSize().recede(covered = openChat != null || addingContact)) {
         AnimatedContent(
             targetState = tab,
-            transitionSpec = { fadeIn(tween(Motion.FAST_MS)) togetherWith fadeOut(tween(Motion.FAST_MS)) },
+            // The bar below already covers the system navigation area, so the screens leave no room for it.
+            modifier = Modifier.weight(1f).consumeWindowInsets(WindowInsets.navigationBars),
+            transitionSpec = {
+                val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                (slideInHorizontally(Motion.ease()) { it / 12 * direction } + fadeIn(Motion.ease())) togetherWith
+                    (slideOutHorizontally(Motion.ease()) { -it / 12 * direction } + fadeOut(Motion.ease(Motion.FAST_MS)))
+            },
             label = "tabs",
         ) { current ->
             when (current) {
@@ -470,7 +474,6 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
                     onNewChat = { selectTab(MainTab.Contacts) },
                     onSearch = { /* Search is not built yet. */ },
                     onFindContacts = { selectTab(MainTab.Contacts) },
-                    bottomBar = bottomBar,
                 )
                 MainTab.Contacts -> ContactsScreen(
                     state = contactsState,
@@ -489,7 +492,6 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
                     },
                     onInviteBySms = { /* SMS invites are not built yet. */ },
                     onAllowAccess = { permissionLauncher.launch(Manifest.permission.READ_CONTACTS) },
-                    bottomBar = bottomBar,
                 )
                 MainTab.Settings -> SettingsScreen(
                     name = repo.myName,
@@ -508,15 +510,17 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
                                 }
                         }
                     },
-                    bottomBar = bottomBar,
                 )
             }
         }
 
+        RelayBottomBar(selected = tab, unread = chats.sumOf { it.unread }, onSelect = { selectTab(it) })
+        }
+
         AnimatedVisibility(
             visible = openChat != null,
-            enter = slideInHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(Motion.FAST_MS)),
-            exit = slideOutHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(Motion.BASE_MS)),
+            enter = Motion.pushIn(),
+            exit = Motion.pushOut(),
         ) {
             displayedChat?.let { opened ->
                 // The name follows the address book, also when it changes while the chat is open.
@@ -529,6 +533,9 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
                     chat = chat,
                     presence = presence[chat.phone],
                     onBack = { openChat = null },
+                    onRead = {
+                        chats = chats.map { if (it.conversationId == chat.conversationId) it.copy(unread = 0) else it }
+                    },
                     onSent = { text ->
                         // Show our own latest text in the chats list at once. Nothing is fetched.
                         val now = repo.previewTime(System.currentTimeMillis())
@@ -547,8 +554,8 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
 
         AnimatedVisibility(
             visible = addingContact,
-            enter = slideInHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(Motion.FAST_MS)),
-            exit = slideOutHorizontally(tween(Motion.BASE_MS, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(Motion.BASE_MS)),
+            enter = Motion.pushIn(),
+            exit = Motion.pushOut(),
         ) {
             AddContactScreen(
                 saving = addSaving,
@@ -601,12 +608,18 @@ private fun ConversationHost(
     /** Null when unknown: a group, a chat with no messages yet, or this phone is offline. */
     presence: Presence?,
     onBack: () -> Unit,
+    /** Everything in this chat has now been seen. */
+    onRead: () -> Unit,
     onSent: (String) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var state by remember { mutableStateOf(ConversationState.Loading) }
     var items by remember { mutableStateOf<List<MessagePreview>>(emptyList()) }
+    // The messages missed before the chat came on screen, marked in the thread until the user replies.
+    var unread by remember { mutableStateOf<UnreadMark?>(null) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val focusManager = LocalFocusManager.current
 
     // Who is typing, from real-time events. A name is dropped TYPING_TTL_MS after its last "typing" event.
     val typingUntil = remember { mutableStateMapOf<String, Long>() }
@@ -626,6 +639,13 @@ private fun ConversationHost(
     // One read at a time: a slow older read must not land after a newer one and hide a message.
     val refreshLock = remember { Mutex() }
     suspend fun refresh() {
+        // Messages that arrive while the app is in the background stay unread until the user is back.
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            runCatching { repo.markRead(chat.conversationId) }.onSuccess { mark ->
+                if (state == ConversationState.Loading && mark != null) unread = mark
+                onRead()
+            }
+        }
         refreshLock.withLock {
             runCatching { repo.loadMessages(chat.conversationId) }
                 .onSuccess { loaded ->
@@ -659,7 +679,14 @@ private fun ConversationHost(
         }
     }
 
-    LaunchedEffect(chat.conversationId) { refresh() }
+    // Runs as the chat opens, and again each time the app comes back to the front with it open.
+    LaunchedEffect(chat.conversationId) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            runCatching { repo.markRead(chat.conversationId) }.getOrNull()?.let { unread = it }
+            onRead()
+            refresh()
+        }
+    }
 
     // Builds the Signal session while the chat opens, so the first message does not wait for the key bundle.
     LaunchedEffect(chat.conversationId) {
@@ -697,35 +724,14 @@ private fun ConversationHost(
         }
     }
 
-    if (showSecurity && chat.phone.isNotEmpty()) {
-        BackHandler { showSecurity = false }
-        SecurityScreen(
-            contactName = chat.name,
-            info = security,
-            onBack = { showSecurity = false },
-            onVerifiedChange = { verified ->
-                scope.launch {
-                    background { repo.setVerified(chat.phone, verified) }
-                    reloadSecurity()
-                }
-            },
-            onAcceptChange = {
-                scope.launch {
-                    background { repo.acceptKeyChange(chat.phone) }
-                    reloadSecurity()
-                    refresh()
-                }
-            },
-        )
-        return
-    }
-
     val number = if (chat.phone.isEmpty()) "Group" else formatNgPhone(chat.phone)
     val seen = when {
         presence == null -> null
         presence.online -> "Online"
         else -> presence.lastSeenMs?.let { repo.lastSeenLabel(it) }
     }
+    Box(modifier = Modifier.fillMaxSize().background(Background)) {
+    Box(modifier = Modifier.recede(covered = showSecurity)) {
     ConversationScreen(
         contactName = chat.name,
         contactInitials = chat.initials,
@@ -739,13 +745,19 @@ private fun ConversationHost(
         online = presence?.online == true,
         state = state,
         messages = items,
+        unread = unread,
         typing = typingNames.isNotEmpty(),
         keyChanged = security?.keyChanged == true,
         // Reactions need a one-to-one chat: the emoji is encrypted for the other person.
         reactable = chat.phone.isNotEmpty(),
         onReact = { message, emoji -> react(message, emoji) },
         onBack = onBack,
-        onOpenSecurity = { if (chat.phone.isNotEmpty()) showSecurity = true },
+        onOpenSecurity = {
+            if (chat.phone.isNotEmpty()) {
+                focusManager.clearFocus() // closes the keyboard, which would cover the security code
+                showSecurity = true
+            }
+        },
         onTyping = {
             val now = System.currentTimeMillis()
             if (now - lastTypingSentAt >= TYPING_SEND_INTERVAL_MS) {
@@ -770,6 +782,7 @@ private fun ConversationHost(
                 localId = localId,
             )
             if (state == ConversationState.Empty) state = ConversationState.Populated
+            unread = null
             onSent(text)
             lastTypingSentAt = 0L
             if (!repo.realtime.sendTyping(chat.conversationId, false)) {
@@ -782,6 +795,31 @@ private fun ConversationHost(
             repo.retryMessage(message.localId ?: message.id)
         },
     )
+    }
+
+    // The security code glides in over the chat, which keeps its place and its draft behind it.
+    BackHandler(enabled = showSecurity) { showSecurity = false }
+    AnimatedVisibility(visible = showSecurity, enter = Motion.pushIn(), exit = Motion.pushOut()) {
+        SecurityScreen(
+            contactName = chat.name,
+            info = security,
+            onBack = { showSecurity = false },
+            onVerifiedChange = { verified ->
+                scope.launch {
+                    background { repo.setVerified(chat.phone, verified) }
+                    reloadSecurity()
+                }
+            },
+            onAcceptChange = {
+                scope.launch {
+                    background { repo.acceptKeyChange(chat.phone) }
+                    reloadSecurity()
+                    refresh()
+                }
+            },
+        )
+    }
+    }
 }
 
 private const val KEY_RETRY_FIRST_MS = 2_000L

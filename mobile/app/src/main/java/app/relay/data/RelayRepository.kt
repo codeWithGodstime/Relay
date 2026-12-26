@@ -170,7 +170,7 @@ class RelayRepository(context: Context) {
                 initials = initialsOf(conversationName(conversation)),
                 preview = last?.text.orEmpty(),
                 time = last?.let { timeLabel(it.createdAtMs) } ?: formatTime(conversation.createdAt),
-                unread = 0,
+                unread = store.unreadCount(conversation.id),
                 phone = if (conversation.isGroup) "" else others.firstOrNull()?.phone.orEmpty(),
                 unsaved = isUnsaved(conversation),
             )
@@ -181,6 +181,16 @@ class RelayRepository(context: Context) {
     /** The newest message of [conversationId] as a chats-list preview, or null when this phone has none. */
     suspend fun latestPreview(conversationId: Long): MessagePreview? =
         withContext(insertDispatcher) { store.latestMessage(conversationId)?.toPreview() }
+
+    /** How many messages in [conversationId] have arrived since it was last open on screen. */
+    suspend fun unreadCount(conversationId: Long): Int =
+        withContext(insertDispatcher) { store.unreadCount(conversationId) }
+
+    /** The reader is looking at [conversationId]: nothing in it is unread any more. Returns what was, or null. */
+    suspend fun markRead(conversationId: Long): UnreadMark? = withContext(insertDispatcher) {
+        val ids = store.markSeen(conversationId)
+        ids.firstOrNull()?.let { UnreadMark(firstId = it, count = ids.size) }
+    }
 
     /**
      * Reads the address book again, for example after the user saved a number. Returns true when a name changed, so
@@ -638,10 +648,11 @@ class RelayRepository(context: Context) {
                     replyTo = event.replyTo,
                     createdAtMs = epochMillis(event.createdAt),
                     state = if (text == null) MessageState.UNREADABLE else MessageState.SENT,
+                    seen = event.senderId == myUserId,
                 ),
             )
         } else if (text != null) {
-            store.setText(event.messageId, text)
+            store.setText(event.messageId, text, unread = event.senderId != myUserId)
         }
         if (text != null) return true
 
@@ -653,7 +664,7 @@ class RelayRepository(context: Context) {
                     .put("conversation_id", event.conversationId)
                     .put("message_id", event.messageId)
                 if (!realtime.request("retry", fields).getBoolean("accepted")) {
-                    store.setText(event.messageId, UNREADABLE)
+                    store.setText(event.messageId, UNREADABLE, unread = false)
                     threadChanges.tryEmit(event.conversationId)
                     realtime.request("ack", JSONObject().put("ids", JSONArray().put(event.deliveryId)))
                 }

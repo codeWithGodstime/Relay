@@ -1,5 +1,8 @@
 package app.relay.ui.onboarding
 
+import app.relay.ui.theme.FieldShape
+import app.relay.ui.theme.CardShape
+import app.relay.ui.common.RelayTextField
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -32,8 +35,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,6 +66,7 @@ import app.relay.ui.theme.TextMuted
 import app.relay.ui.theme.TextPrimary
 
 private val Margin = 16.dp
+private val OtpShape = RoundedCornerShape(16.dp)
 
 @Composable
 fun SplashScreen(onDone: () -> Unit) {
@@ -102,31 +104,21 @@ fun PhoneScreen(onContinue: (String) -> Unit, sending: Boolean = false) {
             Box(
                 modifier = Modifier
                     .height(52.dp)
-                    .background(Surface, RoundedCornerShape(12.dp))
-                    .border(1.dp, Border, RoundedCornerShape(12.dp))
+                    .background(Surface, FieldShape)
+                    .border(1.5.dp, Border, FieldShape)
                     .padding(horizontal = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("+234", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
             }
             Spacer(Modifier.width(12.dp))
-            TextField(
+            RelayTextField(
                 value = input,
                 onValueChange = { if (acceptsPhoneInput(it)) input = it },
-                placeholder = { Text("080 1234 5678", color = TextMuted) },
-                singleLine = true,
+                placeholder = "080 1234 5678",
                 isError = showError,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                shape = RoundedCornerShape(12.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Surface,
-                    unfocusedContainerColor = Surface,
-                    errorContainerColor = Surface,
-                    focusedIndicatorColor = Primary,
-                    unfocusedIndicatorColor = Border,
-                    errorIndicatorColor = Error,
-                ),
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f),
             )
         }
         if (showError) {
@@ -208,8 +200,8 @@ fun VerifyCodeScreen(
                         Box(
                             modifier = Modifier
                                 .size(width = 48.dp, height = 56.dp)
-                                .border(2.dp, borderColor, RoundedCornerShape(12.dp))
-                                .background(Background, RoundedCornerShape(12.dp)),
+                                .background(Surface, OtpShape)
+                                .border(1.5.dp, borderColor, OtpShape),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -293,28 +285,18 @@ fun ProfileSetupScreen(
         Spacer(Modifier.height(32.dp))
         Text("Your name", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         Spacer(Modifier.height(8.dp))
-        TextField(
+        RelayTextField(
             value = name,
             onValueChange = {
                 name = it
                 nameRequired = false
             },
-            placeholder = { Text("Enter your full name", color = TextMuted) },
-            singleLine = true,
+            placeholder = "Enter your full name",
             // The keyboard's own Done key continues, so the button does not have to be reached.
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { submit() }),
             isError = nameRequired,
-            shape = RoundedCornerShape(12.dp),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = Surface,
-                unfocusedContainerColor = Surface,
-                errorContainerColor = Surface,
-                focusedIndicatorColor = Primary,
-                unfocusedIndicatorColor = Border,
-                errorIndicatorColor = Error,
-            ),
-            modifier = Modifier.fillMaxWidth().height(52.dp),
+            modifier = Modifier.fillMaxWidth(),
         )
         if (nameRequired) {
             Spacer(Modifier.height(8.dp))
@@ -337,7 +319,7 @@ fun ProfileSetupScreen(
 private fun LogoMark() {
     // Placeholder for the Relay logo. The Stitch logo PNG is not extracted yet.
     Box(
-        modifier = Modifier.popIn().size(72.dp).background(Primary, RoundedCornerShape(16.dp)),
+        modifier = Modifier.popIn().size(72.dp).background(Primary, CardShape),
         contentAlignment = Alignment.Center,
     ) {
         Text("R", color = Background, fontSize = 32.sp, fontWeight = FontWeight.SemiBold)
