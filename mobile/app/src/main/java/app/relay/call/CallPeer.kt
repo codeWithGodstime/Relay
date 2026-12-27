@@ -287,8 +287,10 @@ class CallPeer(
 
         fun factory(context: Context): PeerConnectionFactory = shared ?: run {
             val app = context.applicationContext
-            // SDP and network addresses must not reach logcat. An injected logger takes the place of WebRTC's own
-            // logcat output, and at LS_NONE it is given nothing.
+            // At LS_NONE an injected logger is given nothing, which silences WebRTC's Java side. It does NOT silence
+            // the native side: this library version writes its own lines to logcat at info level whatever is set here
+            // or with Logging.enableLogToDebugOutput. They have no SDP and cut addresses down to their network part, but
+            // they do name ICE passwords and ports.
             PeerConnectionFactory.initialize(
                 PeerConnectionFactory.InitializationOptions.builder(app)
                     .setInjectableLogger(Loggable { _, _, _ -> }, Logging.Severity.LS_NONE)
