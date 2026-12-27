@@ -63,7 +63,11 @@ Relay is a 1:1 and group messaging app for Nigerian mobile numbers (+234) only. 
 Monorepo with two apps:
 
 - **Backend:** Django, with settings split into `base`, `local`, and `production` modules. SQLite3 is the first database; switching to another database later should only touch `production` settings.
-- **Mobile client:** Kotlin app. Screens follow `design/relay-design-system.md` (390 x 844, Inter, the colour tokens listed there, screens 1 to 10).
+- **Mobile client:** Kotlin app. Screens follow `design/relay-design-system.md` (390 x 844, Inter, the colour tokens listed there, screens 1 to 13).
+- **Calls (Android):** `call/CallService.kt` is a foreground service that keeps the process up during a call. Its microphone
+  type is added only after the user acts (dials, or taps Answer), never at other times. `call/CallTelecom.kt` registers the
+  call with Android telecom for headset, watch and car buttons and audio routes, and falls back to in-app audio without it.
+  `ui/call/CallActivity.kt` shows over the lock screen and must never open a chat.
 - **One repository per process:** `RelayApplication` holds the one `RelayRepository` and the one `CallManager`. No screen creates either.
 
 Design constraints that affect code:

@@ -12,7 +12,8 @@ Code:
   `PreKeyStatusView`, `PreKeyBundleView`, `TypingView`), models `SignalIdentity`, `OneTimePreKey`,
   `TypingState`.
 - Calls: phone `mobile/app/src/main/java/app/relay/call/` (`CallManager.kt`, `CallPeer.kt`,
-  `CallSender.kt`, `CallEvents.kt`). Server `backend/chat/calls.py`, `turn.py`, `push.py`.
+  `CallSender.kt`, `CallEvents.kt`, `CallService.kt`, `CallNotifications.kt` with `CallActionReceiver`, `CallTelecom.kt`),
+  and `mobile/app/src/main/java/app/relay/ui/call/` (`CallActivity.kt`, `CallScreen.kt`). Server `backend/chat/calls.py`, `turn.py`, `push.py`.
 
 ## 1. The keys each phone makes
 
@@ -271,9 +272,11 @@ Limits:
 - **WebRTC logs.** The WebRTC native library writes its own lines to the phone's system log. They hold ICE passwords,
   ports and shortened addresses, but no SDP. This library version cannot switch that off, even though the Java-side
   logger is silenced.
-- **Ringing when closed is not built.** The server sends a content-free Firebase push (`{"type": "call"}`) when
-  `RELAY_FIREBASE_CREDENTIALS` is set. The phone app does not receive it yet, so calls ring only while the app is open.
-- **Not run on phones.** No call has been tested on a phone yet.
+- **Ringing when closed is not built.** A call rings while Relay's process runs with its socket open, also in the
+  background. The server sends a content-free Firebase push (`{"type": "call"}`) when `RELAY_FIREBASE_CREDENTIALS` is
+  set, but the phone does not receive it yet, so a call does not ring when the app is closed.
+- **Not run on phones.** No call has been tested between two phones yet.
+- **First call.** A first call in a new chat makes the chat visible to the called person, as a first message does.
 
 ## 7. What the server can and cannot read
 
