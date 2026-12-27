@@ -43,6 +43,10 @@ Backend (run from `backend/`, Windows venv at `.venv`):
 - `config/settings/{base,local,production}.py`: `local` and `production` both import `base`.
 - `chat/phone.py`: the only place phone numbers are normalized to `+234` form.
 - `chat/presence.py`: who is online (in memory, so one server process) and last seen (`Profile.last_seen_at`).
+- `chat/calls.py`: calls in progress and their unacked events, in memory like `presence.py`, so one server process. Call setup is never written to the database; only missed calls are stored.
+- `chat/turn.py`: temporary TURN logins for `GET /api/calls/ice/`, valid 12 hours, made with `RELAY_TURN_SECRET`.
+- `chat/push.py`: the one Firebase request that wakes a phone for a call. Its content is only `{"type": "call"}`. Tokens and responses are never logged.
+- Settings `RELAY_TURN_HOST` and `RELAY_TURN_SECRET` (set both or neither, see `docs/turn-setup.md`) and `RELAY_FIREBASE_CREDENTIALS` (path to the Firebase service account file, kept outside the repo; unset means no pushes).
 - Contact sync takes SHA-256 hashes of +234 numbers, never the numbers. `hash_phone` (`chat/phone.py`) and `hashPhone` (`PhoneNumber.kt`) must stay the same. Names saved on the phone are never sent; the app shows them over the account's own name.
 - Key changes are queued per contact in `IdentityChange` until the contact's phone sends `identity_ack`.
 - Server stores libsignal ciphertext only (`Message.ciphertext`). It does not parse message content.
@@ -60,6 +64,7 @@ Monorepo with two apps:
 
 - **Backend:** Django, with settings split into `base`, `local`, and `production` modules. SQLite3 is the first database; switching to another database later should only touch `production` settings.
 - **Mobile client:** Kotlin app. Screens follow `design/relay-design-system.md` (390 x 844, Inter, the colour tokens listed there, screens 1 to 10).
+- **One repository per process:** `RelayApplication` holds the one `RelayRepository` and the one `CallManager`. No screen creates either.
 
 Design constraints that affect code:
 
