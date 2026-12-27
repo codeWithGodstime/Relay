@@ -4,7 +4,7 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.db import transaction
 
-from .calls import MAX_UNACKED_EVENTS, Call, ack_call, calls, deliver, finish, start_timer
+from .calls import MAX_UNACKED_EVENTS, Call, ack_call, calls, deliver, finish, pending_calls, start_timer
 from .models import Conversation, IdentityChange, MessageDelivery, PushToken
 from .presence import active_sockets, peers_presence, record_presence
 from .realtime import (
@@ -53,7 +53,8 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
       resend   {conversation_id, message_id, ciphertext, recipient_identity_key?}  the sender's answer to a
                "resend" event. An empty ciphertext means it no longer has the message -> ack
       resume   {}  the key changes this phone has not handled yet, then every pending delivery (no limit), oldest
-               first, then the resend requests for messages this account sent, then ack with the count
+               first, then the resend requests for messages this account sent, then the call events it has not acked,
+               then ack with the count of everything sent
       identity_ack {change_id}  this phone dropped its old session with that contact and has their new keys -> ack
       ack      {ids}  deliveries this phone has stored; the server deletes them -> ack
       call     {conversation_id, call_id, kind, ciphertext?, recipient_identity_key?, reason?}  one step of a
@@ -139,7 +140,11 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
                 pending = await database_sync_to_async(self.write_to_db)(kind, content)
                 for item in pending["items"]:
                     await self.send_json(item)
-                await self.send_json({"type": "ack", "id": request_id, "count": len(pending["items"])})
+                # Read here, on the event loop, after the messages, so each call's state and age are current.
+                waiting = pending_calls(self.user.pk)
+                for item in waiting:
+                    await self.send_json(item)
+                await self.send_json({"type": "ack", "id": request_id, "count": len(pending["items"]) + len(waiting)})
             elif kind == "ack":
                 ids = content.get("ids")
                 if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids) or len(ids) > 500:
