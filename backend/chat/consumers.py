@@ -1,8 +1,11 @@
+import uuid
+
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.db import transaction
 
-from .models import Conversation, IdentityChange, MessageDelivery
+from .calls import MAX_UNACKED_EVENTS, Call, ack_call, calls, deliver, finish, start_timer
+from .models import Conversation, IdentityChange, MessageDelivery, PushToken
 from .presence import active_sockets, peers_presence, record_presence
 from .realtime import (
     identity_event,
@@ -28,6 +31,11 @@ from .services import (
 # Close code for "not signed in". Sent before accept, so the handshake is refused.
 UNAUTHORIZED = 4401
 
+# The kinds of a "call" request. The encrypted ones carry ciphertext; "end" carries a reason in the clear.
+CALL_KINDS = ("offer", "ringing", "answer", "ice", "update", "end")
+ENCRYPTED_CALL_KINDS = ("offer", "answer", "ice", "update")
+END_REASONS = ("ended", "declined", "busy", "unreadable", "blocked", "joined")
+
 
 class ChatConsumer(AsyncJsonWebsocketConsumer):
     """
@@ -48,12 +56,21 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
                first, then the resend requests for messages this account sent, then ack with the count
       identity_ack {change_id}  this phone dropped its old session with that contact and has their new keys -> ack
       ack      {ids}  deliveries this phone has stored; the server deletes them -> ack
+      call     {conversation_id, call_id, kind, ciphertext?, recipient_identity_key?, reason?}  one step of a
+               one-to-one voice call, relayed to the other person -> ack. call_id is a UUID the caller's phone made.
+               kind: offer (caller), ringing and answer (called phone), ice, update and end (both). offer, answer,
+               ice and update need ciphertext; end needs a reason: ended, declined, busy, unreadable, blocked or
+               joined. A repeated offer or answer is acked and does nothing, and so is an end of an ended call.
+               A new offer ends the caller's previous call. Errors: 400 bad fields, 404 unknown call or not in it,
+               409 key changed, 410 contact gone, 426 the other app has no calls, 429 too many.
+      call_ack {call_id, seq}  this phone has handled that call event -> ack
     Phone -> server, no answer: {"type": "typing", ...}, {"type": "ping"} and {"type": "presence", "active": bool}:
     the app came to the front or left it. Going active is followed by one presence event per person it chats with.
 
     Server -> phone events: message, reaction (each with a delivery_id to ack), typing, conversation,
     resend, keys_low, identity (a contact's key changed; stored until identity_ack), presence, and revoked (then
-    closed).
+    closed), and call {call_id, conversation_id, kind, seq, from_phone, from_name, age_ms, ciphertext?, reason?}:
+    age_ms is how old the call is, so a late phone rings only for the time left. Each is answered with call_ack.
     """
 
     async def connect(self):
@@ -113,7 +130,7 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
                     await self.send_json(item)
             return
 
-        if kind not in ("send", "react", "unreact", "retry", "resend", "resume", "ack", "identity_ack"):
+        if kind not in ("send", "react", "unreact", "retry", "resend", "resume", "ack", "identity_ack", "call", "call_ack"):
             await self.send_json({"type": "error", "detail": "Unknown event."})
             return
 
@@ -128,6 +145,83 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
                 if not isinstance(ids, list) or not all(isinstance(i, int) for i in ids) or len(ids) > 500:
                     raise ValueError("ids")
                 await database_sync_to_async(ack_deliveries)(self.user, ids)
+                await self.send_json({"type": "ack", "id": request_id})
+            elif kind in ("call", "call_ack"):
+                call_id = content.get("call_id")
+                # Only the usual 36 character form. It is passed on as sent: the phone compares it with the encrypted copy.
+                if not isinstance(call_id, str) or str(uuid.UUID(call_id)) != call_id.lower():
+                    raise ValueError("call_id")
+                if kind == "call_ack":
+                    seq = content.get("seq")
+                    if isinstance(seq, bool) or not isinstance(seq, int):
+                        raise ValueError("seq")
+                    ack_call(self.user.pk, call_id, seq)
+                    await self.send_json({"type": "ack", "id": request_id})
+                    return
+                call_kind = content.get("kind")
+                conversation_id = content.get("conversation_id")
+                ciphertext = content.get("ciphertext")
+                reason = content.get("reason")
+                if call_kind not in CALL_KINDS:
+                    raise ValueError("kind")
+                if isinstance(conversation_id, bool) or not isinstance(conversation_id, int):
+                    raise ValueError("conversation_id")
+                if reason not in (END_REASONS if call_kind == "end" else (None,)):
+                    raise ValueError("reason")
+                if call_kind in ENCRYPTED_CALL_KINDS:
+                    if not isinstance(ciphertext, str) or not 0 < len(ciphertext) <= 64_000:
+                        raise ValueError("ciphertext")
+                elif ciphertext is not None:
+                    raise ValueError("ciphertext")
+
+                # The call can change at every await, so it is looked up and checked again after each one.
+                call = calls.get(call_id)
+                if call_kind == "offer":
+                    if call is None:
+                        checked = await database_sync_to_async(self.write_to_db)(kind, content)
+                        call = calls.get(call_id)
+                    if call is not None:
+                        if call.caller_id != self.user.pk:
+                            raise ServiceError("Not found.", status=404)
+                    else:
+                        call = Call(call_id, checked["conversation"], self.user, checked["callee"])
+                        calls[call_id] = call
+                        start_timer(call)
+                        previous = [c for c in calls.values() if c.caller_id == self.user.pk and c is not call]
+                        for old in previous:
+                            await finish(old, "ended", self.user.pk)
+                        if call.state != "ended":
+                            await deliver(call, call.callee_id, {"kind": "offer", "ciphertext": ciphertext})
+                else:
+                    if (
+                        call is None
+                        or self.user.pk not in (call.caller_id, call.callee_id)
+                        or call.conversation_id != conversation_id
+                    ):
+                        raise ServiceError("Not found.", status=404)
+                    if call_kind in ("ringing", "answer") and self.user.pk != call.callee_id:
+                        raise ValueError("kind")
+                    repeated = call_kind == "answer" and call.state == "answered"
+                    if call_kind in ENCRYPTED_CALL_KINDS and call.state != "ended" and not repeated:
+                        await database_sync_to_async(self.write_to_db)(kind, content)
+                        if calls.get(call_id) is not call:
+                            raise ServiceError("Not found.", status=404)
+                    if call.state == "ended":
+                        if call_kind != "end":
+                            raise ServiceError("Not found.", status=404)
+                    elif call_kind == "end":
+                        await finish(call, reason, self.user.pk)
+                    elif call_kind != "answer" or call.state == "ringing":
+                        other = call.callee_id if self.user.pk == call.caller_id else call.caller_id
+                        if len(call.unacked.get(other, [])) >= MAX_UNACKED_EVENTS:
+                            raise ServiceError("Too many call events are waiting.", status=429)
+                        if call_kind == "answer":
+                            call.state = "answered"
+                            start_timer(call)
+                        event = {"kind": call_kind}
+                        if ciphertext is not None:
+                            event["ciphertext"] = ciphertext
+                        await deliver(call, other, event)
                 await self.send_json({"type": "ack", "id": request_id})
             else:
                 body = await database_sync_to_async(self.write_to_db)(kind, content)
@@ -155,6 +249,20 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             ack_identity_change(self.user, content.get("change_id"))
             return {}
         conversation = self.get_conversation(content.get("conversation_id"))
+        if kind == "call":
+            identity_key = content.get("recipient_identity_key")
+            if content["kind"] != "offer":
+                check_recipient_key(self.user, conversation, identity_key)
+                return {}
+            if conversation.is_group:
+                raise ServiceError("Calls are only available in one-to-one chats.")
+            callee = conversation.participants.exclude(pk=self.user.pk).first()
+            if callee is None:
+                raise ServiceError("This contact is no longer on Relay.", status=410)
+            if not PushToken.objects.filter(user=callee).exists():
+                raise ServiceError("This contact needs to update Relay to receive calls.", status=426)
+            check_recipient_key(self.user, conversation, identity_key)
+            return {"conversation": conversation, "callee": callee}
         if kind == "send":
             message = send_message(
                 self.user,
@@ -250,6 +358,9 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
 
     async def chat_presence(self, event):
         await self.send_json({**event, "type": "presence"})
+
+    async def chat_call(self, event):
+        await self.send_json({**event, "type": "call"})
 
     async def chat_keys_low(self, event):
         await self.send_json({"type": "keys_low"})
