@@ -76,13 +76,13 @@ object CallNotifications {
      * While [waiting], which is while a call rings with Relay on screen, rings from the app if Android does not ring
      * for it: incoming calls are blocked, or notifications are refused and the call's is not shown. Android 13 and
      * later can show a call's notification despite the refusal, so it is looked for, again and again, since it can
-     * come late. A channel that the user made silent stays silent.
+     * come late. A channel that the user made silent stays silent, and one without a sound only vibrates.
      */
     fun ringFromApp(context: Context, waiting: Boolean) {
         if (!waiting) {
             ringCheck?.let(main::removeCallbacks)
             ringCheck = null
-            ring(context, false)
+            ring(context, Ring.None)
             return
         }
         if (ringCheck != null) return
@@ -96,7 +96,15 @@ object CallNotifications {
                             it.id == ID && it.notification.channelId == CHANNEL_INCOMING
                         }
                     )
-                ring(context, !heard)
+                // What the user chose for the channel. A blocked one is no such choice: the call still has to be heard.
+                val most = when {
+                    channel == null || channel.importance == NotificationManager.IMPORTANCE_NONE -> Ring.Sound
+                    channel.importance < NotificationManager.IMPORTANCE_DEFAULT -> Ring.None
+                    !channel.sound?.toString().isNullOrEmpty() -> Ring.Sound
+                    channel.shouldVibrate() -> Ring.Vibration
+                    else -> Ring.None
+                }
+                ring(context, if (heard) Ring.None else most)
                 main.postDelayed(this, RING_CHECK_MS)
             }
         }
@@ -106,18 +114,18 @@ object CallNotifications {
     }
 
     /**
-     * Starts or stops the app's own ringing. Silent, vibrate and Do Not Disturb count as they do for a ringtone, also
-     * when they change while it rings, since it is asked again and again. Under Do Not Disturb it stays quiet for every
-     * caller, since the app cannot tell whom that lets through.
+     * Starts, changes or stops the app's own ringing, which is [most] at the most. Silent, vibrate and Do Not Disturb
+     * count as they do for a ringtone, also when they change while it rings, since it is asked again and again. Under
+     * Do Not Disturb it stays quiet for every caller, since the app cannot tell whom that lets through.
      */
-    private fun ring(context: Context, on: Boolean) {
+    private fun ring(context: Context, most: Ring) {
         val mode = context.getSystemService(AudioManager::class.java).ringerMode
         val filter = context.getSystemService(NotificationManager::class.java).currentInterruptionFilter
         val wanted = when {
-            !on || mode == AudioManager.RINGER_MODE_SILENT -> Ring.None
+            most == Ring.None || mode == AudioManager.RINGER_MODE_SILENT -> Ring.None
             filter > NotificationManager.INTERRUPTION_FILTER_ALL -> Ring.None
             mode == AudioManager.RINGER_MODE_VIBRATE -> Ring.Vibration
-            else -> Ring.Sound
+            else -> most
         }
         if (wanted == appRinging) return
         appRinging = wanted
