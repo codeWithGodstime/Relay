@@ -1,6 +1,7 @@
 package app.relay.call
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
@@ -27,8 +28,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Tells Android's telecom system about the current call, so that headset, watch and car buttons work, a normal phone
  * call and this one take turns, and the audio can be moved. One telecom session lasts as long as one [CallUi.session].
  *
- * Telecom is an extra: a call that it took and then loses goes on without it, with the speaker and the earpiece switched
- * here instead.
+ * Telecom is an extra: a call on a device without it, or one that it took and then loses, goes on without it, with the
+ * speaker and the earpiece switched here instead.
  *
  * Main thread only.
  */
@@ -81,8 +82,9 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
             before?.join()
             // Over already, while the one before was let go of.
             if (new.state.value.end != null) return@launch
+            val manager = registered()
             var added = false
-            try {
+            if (manager != null) try {
                 val attributes = CallAttributesCompat(
                     displayName = call.name.ifBlank { "Relay" },
                     // Not the number: what telecom is given can reach other devices and system logs.
@@ -94,7 +96,7 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
                     },
                     callType = CallAttributesCompat.CALL_TYPE_AUDIO_CALL,
                 )
-                registered().addCall(
+                manager.addCall(
                     attributes,
                     onAnswer = { answered(new) },
                     onDisconnect = { disconnected(new) },
@@ -110,7 +112,7 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
                 // Android would not take the call, for example during another one.
                 if (!added && session === new) calls.busyBySystem()
             }
-            if (added && session === new && !new.disconnected) {
+            if ((manager == null || added) && session === new && !new.disconnected) {
                 new.lost = true
                 switchHere(new.state.value.call)
             }
@@ -132,9 +134,18 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
         }
     }
 
-    private fun registered(): CallsManager = telecom ?: CallsManager(context).also {
-        it.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE)
-        telecom = it
+    /** Null on a device that has no telecom support to register with. */
+    @Suppress("DEPRECATION")
+    private fun registered(): CallsManager? {
+        telecom?.let { return it }
+        // Phones that were updated to Android 13 may still declare only the older feature.
+        val features = context.packageManager
+        if (!features.hasSystemFeature(PackageManager.FEATURE_TELECOM) &&
+            !features.hasSystemFeature(PackageManager.FEATURE_CONNECTION_SERVICE)
+        ) return null
+        return runCatching {
+            CallsManager(context).also { it.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE) }
+        }.getOrNull().also { telecom = it }
     }
 
     /** Passes on what happens to the call, until it is over. */
