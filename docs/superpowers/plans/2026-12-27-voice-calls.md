@@ -17,7 +17,7 @@
 - Python: no `_`-prefixed functions, inline single-use code, `database_sync_to_async` only at the thread boundary (`CLAUDE.md`).
 - No unencrypted fallback for `offer`, `answer`, `ice`, `update`. Never log ciphertext, SDP, network addresses, or tokens.
 - Ring time 45 s on the phone, 60 s on the server. Call cap 4 h. Lost connection ends a call after 20 s. At most 6 offers a minute per account. Ciphertext at most 64,000 characters. TURN login valid 12 h. Push lifetime 45 s.
-- Android builds need `-PrelayEnv=local` or another named environment. minSdk 26, targetSdk 37. Native libraries must be 16 KB aligned.
+- Android builds need `-PrelayEnv=local` or another named environment. minSdk 26, targetSdk 37. 64-bit native libraries (arm64-v8a, x86_64) must be 16 KB aligned, in the ELF file and in the APK. 32-bit ones may be 4 KB: Android uses 16 KB pages on 64-bit devices only.
 - Before installing or launching the app, check that the backend answers.
 
 ## Review Focus
@@ -236,7 +236,7 @@ class CallPeer(context: Context, iceServers: List<IceServer>, relayOnly: Boolean
 fun withCallAudio(sdp: String): String
 ```
 
-- [ ] **Step 1:** Add the library. Confirm its classes are in `org.webrtc`, and check every `libjingle_peerconnection_so.so` with the NDK's `llvm-readelf -l`: `LOAD` alignment must be `0x4000`. **If it is not, stop and report** before writing more code.
+- [ ] **Step 1:** Add the library. Confirm its classes are in `org.webrtc`, and check every `libjingle_peerconnection_so.so` with the NDK's `llvm-readelf -l`: `LOAD` alignment must be `0x4000` for `arm64-v8a` and `x86_64`; `0x1000` is accepted for `armeabi-v7a` and `x86`, as with libsignal. **If a 64-bit one fails, stop and report** before writing more code. After the build, confirm the zip alignment too: `zipalign -c -P 16 -v 4 <apk>`.
 - [ ] **Step 2:** `withCallAudio` finds the Opus payload type and sets `cbr=1;usedtx=0;useinbandfec=1;maxaveragebitrate=24000` in its `fmtp` line, replacing existing values. Apply it to local and remote descriptions.
 - [ ] **Step 3:** Configuration: Unified Plan, max-bundle, `GATHER_CONTINUALLY`, `RELAY` when `relayOnly` else `ALL`, one audio track, no video. One factory per process.
 - [ ] **Step 4:** Keep `org.webrtc.**` from the shrinker.
@@ -338,7 +338,7 @@ class CallManager(context: Context, repo: RelayRepository) {
 ### Task 14: Docs and release check
 
 - [ ] **Step 1:** `docs/e2ee-flow.md`: a calls section, and the server, TURN and Google visibility in section 7. `design/relay-design-system.md`: call screens and the top-bar icon. `CLAUDE.md`: `calls.py`, `turn.py`, `push.py`, new settings, one repository per process.
-- [ ] **Step 2:** Release build. Repeat one call, one closed-app ring, and the 16 KB check on the merged libraries.
+- [ ] **Step 2:** Release build. Repeat one call, one closed-app ring, and the 16 KB check on the 64-bit merged libraries and the APK (same rule as Task 8 step 1).
 - [ ] **Step 3:** Run the rest of the spec's section 7, including one Tecno, Infinix or itel phone, and a changed security code for a verified and an unverified contact. Report anything not tested.
 
 **Commits:** `Document voice calls` · `Update the design system for calls` · `Update CLAUDE.md for calls`
