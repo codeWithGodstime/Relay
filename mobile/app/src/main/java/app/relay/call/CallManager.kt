@@ -58,6 +58,8 @@ data class CallUi(
     val muted: Boolean,
     val message: String?,
     val session: Int,
+    /** Whether the other person is in this phone's address book, as far as was looked up. */
+    val saved: Boolean,
 )
 
 /**
@@ -84,6 +86,9 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         /** False while an incoming call is still being checked, and nothing is shown. */
         var visible = outgoing
         var peer: CallPeer? = null
+
+        /** True until the address book was asked, so that a saved contact's number never flashes up. */
+        var saved = true
 
         /** Null until the address book was asked. */
         var relayOnly: Boolean? = null
@@ -290,13 +295,14 @@ class CallManager(context: Context, private val repo: RelayRepository) {
                     finish(call, message, if (call.outgoing) null else "blocked")
                     return@post
                 }
+                call.saved = saved
                 call.relayOnly = !saved
                 if (!call.visible) {
                     call.name = shownName
                     call.visible = true
                     send(call, "ringing", null)
-                    publish()
                 }
+                publish()
                 fetchIceServers(call)
                 startPeer(call)
             }
@@ -502,6 +508,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         val call = newCall(UUID.randomUUID().toString(), old.conversationId, old.phone, old.name, outgoing = true)
         call.redialled = true
         call.session = old.session
+        call.saved = old.saved
         call.reached = old.reached
         call.ringUntil = old.ringUntil
         call.iceServers = old.iceServers
@@ -582,6 +589,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
     private suspend fun join(own: Call, event: CallEvent, offer: CallPayload) {
         val call = incoming(event, offer, own.name)
         call.session = own.session
+        call.saved = own.saved
         call.visible = true
         call.answered = true
         call.phase = CallPhase.Connecting
@@ -767,6 +775,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
                 muted = it.muted,
                 message = it.message,
                 session = it.session,
+                saved = it.saved,
             )
         }
     }

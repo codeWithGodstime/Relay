@@ -133,7 +133,7 @@ fun CallScreen(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.semantics { heading() },
             )
-            if (name != number && name != call.phone) {
+            if (!call.saved && name != number && name != call.phone) {
                 Text(number, color = TextMuted, fontSize = 14.sp, lineHeight = 20.sp, textAlign = TextAlign.Center)
             }
             Spacer(Modifier.height(8.dp))
@@ -148,7 +148,7 @@ fun CallScreen(
                 }
             }
             Text(
-                if (since != null)DateUtils.formatElapsedTime(elapsed) else CallNotifications.status(call),
+                if (since != null) DateUtils.formatElapsedTime(elapsed) else CallNotifications.status(call),
                 color = TextMuted,
                 fontSize = 16.sp,
                 lineHeight = 24.sp,
