@@ -2,6 +2,7 @@ package app.relay.data.api
 
 import android.util.Base64
 import android.util.Log
+import app.relay.call.CallEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -115,6 +116,8 @@ class RealtimeOffline : Exception("Not connected.")
  * (the app came back to the front, or a network appeared). On each open it asks for
  * every pending delivery. A refused sign-in (4401) is not retried.
  *
+ * Call events go to [onCall] only, never to [events], whose buffer can drop items. They are not acked here.
+ *
  * A message or reaction is stored by [onDelivery] before it is shown and before it is acked. If storing fails,
  * nothing is acked and the server sends it again on the next connect. The same goes for a message this phone
  * cannot decrypt, while its sender is asked to encrypt it again.
@@ -128,6 +131,11 @@ class RealtimeClient(
      * [RealtimeEvent.IdentityChanged], before any message that follows it; that one is acked by the callee later.
      */
     private val onDelivery: (RealtimeEvent) -> Boolean,
+    /**
+     * Gets each call event, on the socket's thread and in the order they arrive, so it must not block. Whoever handles
+     * the event acks it with `call_ack`.
+     */
+    private val onCall: (CallEvent) -> Unit,
 ) {
 
     private val client = OkHttpClient.Builder()
@@ -362,6 +370,7 @@ class RealtimeClient(
                     // Answers to requests. Resume answers have no waiting caller, so they are simply dropped.
                     pending[json.optString("id")]?.complete(json)
                 }
+                "call" -> parseCall(json)?.let { runCatching { onCall(it) } }
                 else -> parse(json)?.let { event ->
                     if (event is RealtimeEvent.IdentityChanged) {
                         runCatching { onDelivery(event) }
@@ -404,6 +413,22 @@ class RealtimeClient(
         pending.values.forEach { it.completeExceptionally(RealtimeOffline()) }
         pending.clear()
         _events.tryEmit(RealtimeEvent.Disconnected)
+    }
+
+    private fun parseCall(json: JSONObject): CallEvent? = try {
+        CallEvent(
+            callId = json.getString("call_id"),
+            conversationId = json.getLong("conversation_id"),
+            kind = json.getString("kind"),
+            seq = json.getInt("seq"),
+            fromPhone = json.getString("from_phone"),
+            fromName = json.getString("from_name"),
+            ageMs = json.getLong("age_ms"),
+            ciphertext = if (json.isNull("ciphertext")) "" else json.getString("ciphertext"),
+            reason = if (json.isNull("reason")) "" else json.getString("reason"),
+        )
+    } catch (e: Exception) {
+        null
     }
 
     private fun parse(json: JSONObject): RealtimeEvent? = try {

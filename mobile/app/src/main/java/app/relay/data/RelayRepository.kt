@@ -3,6 +3,7 @@ package app.relay.data
 import android.content.Context
 import android.os.Build
 import app.relay.BuildConfig
+import app.relay.call.CallEvent
 import app.relay.crypto.E2eeClient
 import app.relay.crypto.E2eeException
 import app.relay.crypto.Encrypted
@@ -63,6 +64,10 @@ class RelayRepository(context: Context) {
     /** One decryption at a time. A ratchet message decrypts once, so the socket and the screen must not both try. */
     private val decryptLock = Any()
 
+    /** Gets each call event, on the socket's thread. It must not block, and acks with [ackCall] once handled. */
+    @Volatile
+    var onCall: (CallEvent) -> Unit = {}
+
     /**
      * The WebSocket for real-time events. Each message or reaction is stored by [storeDelivery] before the socket
      * acks it and before the screens hear about it. See [RealtimeClient].
@@ -71,6 +76,7 @@ class RelayRepository(context: Context) {
         url = BuildConfig.WS_URL,
         credentials = { session.credentials() },
         onDelivery = { event -> storeDelivery(event) },
+        onCall = { event -> onCall(event) },
     )
 
     /** The names saved in this phone's address book, by +234 number. Null until they are first read. */
@@ -579,6 +585,16 @@ class RelayRepository(context: Context) {
             api.deleteReaction(conversationId, messageId)
         }
         store.putReaction(StoredReaction(messageId = messageId, userId = myUserId, emoji = "", deliveryId = 0L))
+    }
+
+    /**
+     * Tells the server a call event was handled, without waiting for the answer. A lost ack is harmless: the event
+     * comes again and is skipped.
+     */
+    fun ackCall(callId: String, seq: Int) {
+        ioScope.launch {
+            runCatching { realtime.request("call_ack", JSONObject().put("call_id", callId).put("seq", seq)) }
+        }
     }
 
     /** Removes this account from the server: messages, keys, contacts, reactions. Then forgets everything on this phone. */
