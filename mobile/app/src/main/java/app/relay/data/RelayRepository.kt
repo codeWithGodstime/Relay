@@ -403,6 +403,33 @@ class RelayRepository(context: Context) {
         }
     }
 
+    /**
+     * Stores a line about a call at the end of its thread, on this phone only. Returns at once, like [queueMessage].
+     * [text] is what the thread shows.
+     */
+    fun addCallLine(conversationId: Long, outgoing: Boolean, text: String) {
+        val id = newLocalId()
+        val now = System.currentTimeMillis()
+        insertScope.launch {
+            try {
+                store.putInOrder(
+                    StoredMessage(
+                        id = id,
+                        conversationId = conversationId,
+                        senderId = if (outgoing) myUserId else CALL_PEER_SENDER,
+                        text = text,
+                        replyTo = null,
+                        createdAtMs = now,
+                        kind = CALL_KIND,
+                    ),
+                )
+            } catch (e: Exception) {
+                return@launch
+            }
+            threadChanges.tryEmit(conversationId)
+        }
+    }
+
     /** Tries a failed message again. */
     fun retryMessage(localId: Long) {
         insertScope.launch {
@@ -506,7 +533,7 @@ class RelayRepository(context: Context) {
             .put("conversation_id", request.conversationId)
             .put("message_id", request.messageId)
         if (row == null || row.senderId != myUserId || row.conversationId != request.conversationId ||
-            now - row.createdAtMs > RESEND_MAX_AGE_MS
+            row.kind == CALL_KIND || now - row.createdAtMs > RESEND_MAX_AGE_MS
         ) {
             realtime.request("resend", fields.put("ciphertext", ""))
             return
@@ -700,6 +727,27 @@ class RelayRepository(context: Context) {
     }
 
     /**
+     * The server's "missed call" event, sent only to the person who was called. It becomes an unread line in the thread.
+     * There is nothing to decrypt. The server's id is kept, so a repeat is ignored.
+     */
+    private fun storeMissedCall(event: RealtimeEvent.Message): Boolean {
+        store.putInOrder(
+            StoredMessage(
+                id = event.messageId,
+                conversationId = event.conversationId,
+                senderId = event.senderId,
+                text = MISSED_CALL_TEXT,
+                replyTo = null,
+                createdAtMs = epochMillis(event.createdAt),
+                seen = false,
+                kind = CALL_KIND,
+            ),
+        )
+        threadChanges.tryEmit(event.conversationId)
+        return true
+    }
+
+    /**
      * A message this phone cannot decrypt (usually one encrypted for an earlier phone) is shown as a placeholder and
      * not acked, and its sender is asked to encrypt it again. The new copy arrives as the same message id.
      */
@@ -707,6 +755,7 @@ class RelayRepository(context: Context) {
         val existing = store.message(event.messageId)
         if (existing != null && existing.state != MessageState.UNREADABLE) return true
         if (event.kind == KEY_CHANGED_KIND) return storeKeyChange(event)
+        if (event.kind == MISSED_CALL_KIND) return storeMissedCall(event)
         val text = try {
             e2ee.decrypt(event.senderPhone, event.ciphertext)
         } catch (e: Exception) {
@@ -844,6 +893,7 @@ class RelayRepository(context: Context) {
         /** The server's answer when the ciphertext was made for a key the contact no longer uses. */
         const val KEY_CHANGED = 409
         const val KEY_CHANGED_KIND = "key_changed"
+        const val MISSED_CALL_KIND = "missed_call"
         const val RESEND_MAX_AGE_MS = 30L * 24 * 60 * 60 * 1000
         const val REBUILD_INTERVAL_MS = 60_000L
         const val RETRY_WAIT_MS = 5_000L

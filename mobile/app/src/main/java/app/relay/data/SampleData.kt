@@ -81,6 +81,13 @@ data class MessagePreview(
     }
 }
 
+/** The text of the line for a call that was not answered here. */
+const val MISSED_CALL_TEXT = "Missed voice call"
+
+/** The text of the line for a call that was answered and lasted [seconds]. Minutes are rounded down. */
+fun callDurationText(seconds: Long): String =
+    if (seconds < 60) "Voice call, $seconds sec" else "Voice call, ${seconds / 60} min"
+
 /** Initials for an avatar: first and last word, or the first two letters of one word. */
 fun initialsOf(name: String): String {
     val parts = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }

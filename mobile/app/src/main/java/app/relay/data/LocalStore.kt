@@ -23,6 +23,12 @@ const val NOTE_SENDER = 0L
 /** The sender id of the note for this phone's own key change (its account moved to a new phone). */
 const val NOTE_SELF_SENDER = -1L
 
+/** The sender id of a call line about an incoming call that this phone wrote itself: the caller's id is not known. */
+const val CALL_PEER_SENDER = -2L
+
+/** The [StoredMessage.kind] of a line about a voice call. It is never sent, replied to or reacted to. */
+const val CALL_KIND = "call"
+
 /**
  * A message this phone has stored, already decrypted. [text] is a placeholder when it could not be read.
  * [localId] is set only on messages this phone sent: it is the id the message had before the server numbered it,
