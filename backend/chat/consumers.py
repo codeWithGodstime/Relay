@@ -396,4 +396,7 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
         # The account was deleted, disabled or moved to another phone after this socket opened. Close it with the same code as a refused handshake.
         for call in [c for c in calls.values() if self.user.pk in (c.caller_id, c.callee_id)]:
             await finish(call, "ended", None)
+        # Sent here: the events `finish` sends to this socket would only be handled after it closed.
+        for item in pending_calls(self.user.pk):
+            await self.send_json(item)
         await self.close(code=UNAUTHORIZED)
