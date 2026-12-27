@@ -394,9 +394,11 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
 
     async def chat_revoked(self, event):
         # The account was deleted, disabled or moved to another phone after this socket opened. Close it with the same code as a refused handshake.
+        # Left first, so nothing more is queued for this socket to be handled after it closed.
+        await self.channel_layer.group_discard(self.group, self.channel_name)
         for call in [c for c in calls.values() if self.user.pk in (c.caller_id, c.callee_id)]:
             await finish(call, "ended", None)
-        # Sent here: the events `finish` sends to this socket would only be handled after it closed.
+        # This socket is out of the group, so the `end` events made above are sent here.
         for item in pending_calls(self.user.pk):
             await self.send_json(item)
         await self.close(code=UNAUTHORIZED)
