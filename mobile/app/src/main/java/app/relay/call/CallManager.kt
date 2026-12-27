@@ -354,6 +354,10 @@ class CallManager(context: Context, private val repo: RelayRepository) {
     }
 
     private suspend fun handle(event: CallEvent) {
+        if (event.kind == "offer") {
+            offered(event)
+            return
+        }
         // The other events are about the current call, and only count when they come from the other person in it.
         val call = liveCall()?.takeIf { it.id == event.callId && it.phone == event.fromPhone } ?: return
         when (event.kind) {
@@ -436,6 +440,48 @@ class CallManager(context: Context, private val repo: RelayRepository) {
                 if (!isLive(call)) return@post
                 rebuilt.onSuccess { prepare(call) }.onFailure { finish(call, messageFor(call, it), "ended") }
             }
+        }
+    }
+
+    // ---- Incoming calls --------------------------------------------------------------------
+
+    private suspend fun offered(event: CallEvent) {
+        if (current?.id == event.callId || event.callId in finished) return
+        val ringFor = RING_MS - event.ageMs
+        if (ringFor <= 0) return
+        val live = liveCall()
+        // Read even when it is turned away, so that the session stays in step.
+        val offer = repo.openCall(event)
+        if (offer == null || live != null) {
+            turnAway(event, unreadable = offer == null)
+            return
+        }
+        val call = incoming(event, offer, event.fromName)
+        call.ringUntil = SystemClock.elapsedRealtime() + ringFor
+        show(call)
+        // Only the server and the caller decide that a call was missed, so nothing is sent when the time is up.
+        after(call, "ring", ringFor) { finish(call, null, null) }
+        prepare(call, event.fromName)
+    }
+
+    private fun incoming(event: CallEvent, offer: CallPayload, name: String): Call {
+        val call = newCall(event.callId, event.conversationId, event.fromPhone, name, outgoing = false)
+        call.offerSdp = offer.body.optString("sdp")
+        call.received.add(offer.n)
+        return call
+    }
+
+    /** Says no to an offer without ringing. It has no part in the current call. */
+    private fun turnAway(event: CallEvent, unreadable: Boolean) {
+        finished.add(event.callId)
+        background.launch {
+            // "blocked" comes first: it leaves a missed call, and reading the offer again would not help.
+            val blocked = runCatching { repo.callBlocked(event.fromPhone) }.getOrDefault(false)
+            val reason = if (blocked) "blocked" else if (unreadable) "unreadable" else "busy"
+            val sender = CallSender(
+                background, repo, event.conversationId, event.callId, event.fromPhone, outgoing = false,
+            ) { _, _ -> }
+            sendEnd(sender, reason)
         }
     }
 
