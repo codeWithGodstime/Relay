@@ -1,6 +1,6 @@
 # TURN server setup
 
-Nothing in this file has been run yet.
+coturn was set up on the droplet this way on 2026-12-27 (coturn 4.6.1). Logins over UDP, TCP and TLS, relaying between two logins, a refused wrong password and refused private peers were checked from another machine. Not checked yet: a real certificate renewal, and a call between two phones.
 
 This adds coturn to the DigitalOcean droplet that already runs the live Relay backend behind Nginx. The droplet keeps serving the site the whole time. Each step says what it changes, and nothing here removes a firewall rule, a certificate, or the Nginx setup.
 
@@ -28,8 +28,10 @@ Run the server commands on the droplet with `sudo`. Never paste the secret into 
 
    ```sh
    sudo apt update
-   sudo apt install -y coturn
+   sudo NEEDRESTART_MODE=l apt install -y coturn
    ```
+
+   `NEEDRESTART_MODE=l` makes the install only list the services that could be restarted, so it does not restart the live site's services.
 
    The package includes `turnutils_uclient`, used in step 10.
 
@@ -52,6 +54,16 @@ Run the server commands on the droplet with `sudo`. Never paste the secret into 
    sudo sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn
    grep TURNSERVER_ENABLED /etc/default/coturn
    ```
+
+   Make it wait for the network. Otherwise, after a reboot, coturn can start before the droplet has its public address and not listen on it. Create `/etc/systemd/system/coturn.service.d/network-online.conf` (make the folder first with `sudo mkdir -p /etc/systemd/system/coturn.service.d`):
+
+   ```ini
+   [Unit]
+   Wants=network-online.target
+   After=network-online.target
+   ```
+
+   Then run `sudo systemctl daemon-reload`.
 
 5. Put the certificate where coturn can read it. The live Let's Encrypt folder is not readable by the `turnserver` user, so copy it. Use the same name as step 1.
 
