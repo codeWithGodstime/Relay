@@ -109,10 +109,12 @@ async def finish(call: Call, reason: str, by: int | None) -> None:
     for user_id in (call.caller_id, call.callee_id):
         if user_id != by:
             await deliver(call, user_id, {"kind": "end", "reason": reason})
-    # Written after the `end` is sent, so a slow or failing database does not delay it.
+    # Written after the `end` is sent, on its own thread: Channels uses the shared database thread before it hands any
+    # event to a socket, so a slow write there would hold the `end` back.
     if missed:
         try:
-            await database_sync_to_async(record_missed_call)(call.caller, call.conversation, call.callee_id)
+            write = database_sync_to_async(record_missed_call, thread_sensitive=False)
+            await write(call.caller, call.conversation, call.callee_id)
         except Exception:
             logger.exception("Could not store a missed call.")
 
