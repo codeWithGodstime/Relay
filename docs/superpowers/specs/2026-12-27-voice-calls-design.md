@@ -104,12 +104,13 @@ UUID from the caller's phone.
 | `update` | both | new offer or answer after a network change |
 | `end` | both | none; `reason` is in the clear |
 
-- `reason` is one of `ended`, `declined`, `busy`, `unreadable`, `blocked`.
+- `reason` is one of `ended`, `declined`, `busy`, `unreadable`, `blocked`, `joined`.
 - Encrypted kinds carry `recipient_identity_key`. A 409 is handled as for messages: fetch the new key and send once more.
 - Every event to a phone has a `seq`. The phone answers `call_ack {call_id, seq}`. Unacked events are sent again after
   `resume`, and the phone skips a `seq` it has handled before it tries to decrypt.
 - `unreadable`: the caller rebuilds the session and tries once more with a new `call_id`.
-- **Both call at once:** the call from the lower phone number wins. The other phone drops its own call and answers.
+- **Both call at once:** the call from the lower phone number wins. The other phone drops its own call
+  (`joined`) and answers.
 - Server checks: sender is in the conversation, it is one-to-one, the sender is in that call, ciphertext is at most
   64,000 characters, and at most 6 offers a minute from one account.
 
@@ -122,7 +123,8 @@ UUID from the caller's phone.
 - The 60-second limit is a backup for a caller that vanished. Normally the caller's phone ends the call at 45 seconds.
 - **Missed calls:** when a call ends unanswered by cancel, timeout, `busy` or `blocked`, the server stores a `Message` with
   `kind="missed_call"` and no ciphertext, owed only to the called person. This reuses the `key_changed` path, so a phone that
-  was off still gets it. Only the server creates missed calls, so there are no duplicates. `declined` and `unreadable` create none.
+  was off still gets it. Only the server creates missed calls, so there are no duplicates. `declined`, `unreadable` and
+  `joined` create none.
 - A first call in a new chat makes the chat visible to the other person, as a first message does.
 - **`PushToken`** (new model, one row per account): `user`, `token`, `updated_at`. `PUT /api/push-token/` sets it. The token may be
   empty (no Google services); the row itself says "this app supports calls". Moving to a new phone deletes the row.
