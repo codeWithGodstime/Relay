@@ -160,6 +160,11 @@ changes when either key changes.
 - **Key changed, contact not verified.** The new key is used at once and the chat shows a "security code changed" note.
 - **Key changed, contact verified.** The new key is kept as *pending*. Their messages can be read, but sending is
   refused until the user accepts the new code on the security screen. Accepting clears the verified mark.
+- **Which key counts.** For a verified contact the phone judges each received message by the identity key of the
+  libsignal session that decrypted it, not by the key written in the message, which is not authenticated in a pre-key
+  message. A session on another key leaves that key pending. A message or reaction is still shown, with the warning. A
+  call event is not used at all, readable or not: it ends the current call, and an offer is turned away as `blocked`.
+  A later message on a session with the verified key removes the pending mark again.
 - **Thread note.** When a key changes, the server stores a `key_changed` event in each one-to-one thread that has messages.
   It has no ciphertext. Both people get it as a delivery, so both phones show the note. The changed account's phone
   says "Your security code changed"; the contact's phone says "<name>'s security code changed".

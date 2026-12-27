@@ -48,8 +48,11 @@ class ContactException(message: String) : Exception(message)
  */
 data class ContactList(val onRelay: List<ContactPreview>, val invite: List<ContactPreview>, val discovered: Boolean)
 
-/** A call payload, and whether [RelayRepository.callBlocked] was true for its sender when it was decrypted. */
-class OpenedCall(val payload: CallPayload, val blocked: Boolean)
+/**
+ * A decrypted call event. [blocked] means no call may go on with it: it came on a session that is not on a verified
+ * contact's key, or [RelayRepository.callBlocked] was true for its sender. [payload] is null only when [blocked].
+ */
+class OpenedCall(val payload: CallPayload?, val blocked: Boolean)
 
 /** Largest number of phones the server accepts in one `contacts/sync/` call. */
 const val SYNC_BATCH_SIZE = 1000
@@ -652,14 +655,17 @@ class RelayRepository(context: Context) {
      * Decrypts the payload of a call event. Null when it cannot be decrypted, is not a call payload, or names another
      * call or kind than the event does. An event decrypts once, so skip a handled seq before calling this.
      *
-     * A verified contact's changed key still decrypts, so [OpenedCall.blocked] has to be looked at before the payload
-     * is used. It is read before another message can be decrypted, which could clear it again.
+     * A verified contact's changed key still decrypts, so [OpenedCall.blocked] has to be looked at first, even without
+     * a payload. An event that is not trusted never has one.
      */
     fun openCall(event: CallEvent): OpenedCall? = synchronized(decryptLock) {
-        val text = runCatching { e2ee.decrypt(event.fromPhone, event.ciphertext) }.getOrNull()
-        val payload = text?.let(CallPayload::parse)?.takeIf { it.callId == event.callId && it.kind == event.kind }
+        val opened = runCatching { e2ee.decrypt(event.fromPhone, event.ciphertext) }.getOrNull()
+            ?: return@synchronized null
+        val payload = opened.text.takeIf { opened.trusted }?.let(CallPayload::parse)
+            ?.takeIf { it.callId == event.callId && it.kind == event.kind }
         // A check that fails counts as blocked.
-        payload?.let { OpenedCall(it, runCatching { callBlocked(event.fromPhone) }.getOrDefault(true)) }
+        val blocked = !opened.trusted || runCatching { callBlocked(event.fromPhone) }.getOrDefault(true)
+        if (payload == null && !blocked) null else OpenedCall(payload, blocked)
     }
 
     /**
@@ -763,7 +769,8 @@ class RelayRepository(context: Context) {
         if (event.kind == KEY_CHANGED_KIND) return storeKeyChange(event)
         if (event.kind == MISSED_CALL_KIND) return storeMissedCall(event)
         val text = try {
-            e2ee.decrypt(event.senderPhone, event.ciphertext)
+            // A verified contact's changed key stays readable. The pending mark shows the warning.
+            e2ee.decrypt(event.senderPhone, event.ciphertext)?.text
         } catch (e: Exception) {
             null
         }
@@ -810,7 +817,7 @@ class RelayRepository(context: Context) {
         if (existing != null && existing.deliveryId >= event.deliveryId) return true
         // A reaction that cannot be read counts as removed, so the list never shows an emoji that is not really there.
         val emoji = if (event.removed) "" else try {
-            e2ee.decrypt(event.userPhone, event.ciphertext)
+            e2ee.decrypt(event.userPhone, event.ciphertext)?.text
         } catch (e: Exception) {
             null
         } ?: ""

@@ -470,7 +470,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
 
     /**
      * The payload of [event], or null when it cannot be read or was here before. Also null when it came under a changed
-     * key of a verified contact: the call is ended then, before anything of the payload is used.
+     * key of a verified contact: the call is ended then, whatever the event holds, and nothing of it is used.
      */
     private suspend fun open(call: Call, event: CallEvent): CallPayload? {
         val opened = repo.openCall(event) ?: return null
@@ -480,7 +480,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
             finish(call, codeChanged(call).takeIf { call.visible }, reason)
             return null
         }
-        return opened.payload.takeIf { call.received.add(it.n) }
+        return opened.payload?.takeIf { call.received.add(it.n) }
     }
 
     private suspend fun answeredByPeer(call: Call, event: CallEvent) {
@@ -563,16 +563,32 @@ class CallManager(context: Context, private val repo: RelayRepository) {
                 return
             }
             val offer = repo.openCall(event)
-            if (offer == null) turnAway(event, "unreadable") else join(live, event, offer)
+            val payload = offer?.payload
+            if (payload != null) {
+                join(live, event, offer, payload)
+            } else {
+                val blocked = offer?.blocked == true
+                turnAway(event, if (blocked) "blocked" else "unreadable")
+                // Not trusted: this phone's own call to them ends too.
+                if (blocked) finish(live, codeChanged(live), "ended")
+            }
             return
         }
         // Read even when it is turned away, so that the session stays in step.
         val offer = repo.openCall(event)
-        if (offer == null || live != null) {
-            turnAway(event, if (offer == null) "unreadable" else "busy")
+        val payload = offer?.payload
+        if (payload == null || live != null) {
+            turnAway(
+                event,
+                when {
+                    offer == null -> "unreadable"
+                    payload == null -> "blocked"
+                    else -> "busy"
+                },
+            )
             return
         }
-        val call = incoming(event, offer, event.fromName)
+        val call = incoming(event, offer, payload, event.fromName)
         call.ringUntil = SystemClock.elapsedRealtime() + ringFor
         show(call)
         // Only the server and the caller decide that a call was missed, so nothing is sent when the time is up.
@@ -580,11 +596,11 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         prepare(call, event.fromName)
     }
 
-    private fun incoming(event: CallEvent, offer: OpenedCall, name: String): Call {
+    private fun incoming(event: CallEvent, offer: OpenedCall, payload: CallPayload, name: String): Call {
         val call = newCall(event.callId, event.conversationId, event.fromPhone, name, outgoing = false)
-        call.offerSdp = offer.payload.body.optString("sdp")
+        call.offerSdp = payload.body.optString("sdp")
         call.offerBlocked = offer.blocked
-        call.received.add(offer.payload.n)
+        call.received.add(payload.n)
         return call
     }
 
@@ -609,8 +625,8 @@ class CallManager(context: Context, private val repo: RelayRepository) {
      * Takes the other phone's call in place of this phone's own one to the same person, and answers it at once: the
      * user dialled, so wants to talk. The screen stays up.
      */
-    private suspend fun join(own: Call, event: CallEvent, offer: OpenedCall) {
-        val call = incoming(event, offer, own.name)
+    private suspend fun join(own: Call, event: CallEvent, offer: OpenedCall, payload: CallPayload) {
+        val call = incoming(event, offer, payload, own.name)
         call.session = own.session
         call.saved = own.saved
         call.visible = true
