@@ -96,16 +96,22 @@ sealed class RealtimeEvent {
     data object KeysLow : RealtimeEvent()
 }
 
+/** The signed-in screens are open. */
+const val OWNER_APP = "app"
+
+/** A call is ringing or running, which can be with no screen open. */
+const val OWNER_CALL = "call"
+
 /** The socket is not open, so the caller should use the REST call instead. */
 class RealtimeOffline : Exception("Not connected.")
 
 /**
- * One WebSocket to `/ws/chat/` for as long as the app is signed in. It carries everything live:
+ * One WebSocket to `/ws/chat/` for as long as something needs it (see [connect]). It carries everything live:
  *  - server to phone: pushed events (messages, reactions, typing, key stock, revoked sign-in);
  *  - phone to server: requests with an answer (send, react, unreact, retry, resend) and typing state.
  * Nothing here polls. The socket authenticates once, when it opens (same Basic header as REST).
  *
- * It reconnects with a growing delay (1 s up to 30 s) until [disconnect] is called, and at once on [reconnectNow]
+ * It reconnects with a growing delay (1 s up to 30 s) while it has an owner, and at once on [reconnectNow]
  * (the app came back to the front, or a network appeared). On each open it asks for
  * every pending delivery. A refused sign-in (4401) is not retried.
  *
@@ -136,8 +142,10 @@ class RealtimeClient(
     @Volatile
     private var socket: WebSocket? = null
 
-    @Volatile
-    private var wanted = false
+    /** Who needs the socket open right now: [OWNER_APP], [OWNER_CALL]. Guarded by the lock. */
+    private val owners = mutableSetOf<String>()
+
+    private val wanted: Boolean get() = owners.isNotEmpty()
 
     @Volatile
     private var connected = false
@@ -152,12 +160,15 @@ class RealtimeClient(
     private val pending = ConcurrentHashMap<String, CompletableFuture<JSONObject>>()
     private val nextRequestId = AtomicLong(1)
 
-    /** Opens the socket and keeps it open until [disconnect]. Safe to call more than once. */
+    /**
+     * Adds [owner]. The first owner opens the socket, which stays open until the last one calls [disconnect]. Safe to
+     * call more than once. With an owner already there it opens only when there is no socket and none is due: the
+     * last open had no sign-in, or the server refused it.
+     */
     @Synchronized
-    fun connect() {
-        if (wanted) return
-        wanted = true
-        open()
+    fun connect(owner: String) {
+        owners.add(owner)
+        if (socket == null && reconnectJob?.isActive != true) open()
     }
 
     /** Call when the app comes to the front or leaves it. Told to the server now, or when the socket opens. */
@@ -221,16 +232,29 @@ class RealtimeClient(
         open()
     }
 
+    /** Removes [owner]. The socket closes when no owner is left. Does nothing for an owner that is not there. */
     @Synchronized
-    fun disconnect() {
-        wanted = false
+    fun disconnect(owner: String) {
+        if (owners.remove(owner) && owners.isEmpty()) close()
+    }
+
+    /** Closes the socket whoever owns it, for when the account is gone. */
+    @Synchronized
+    fun disconnectAll() {
+        owners.clear()
+        foreground = false // the next account says so itself
+        close()
+    }
+
+    /** Closes the socket and leaves nothing behind for the next one. Holds the lock. */
+    private fun close() {
         connected = false
         reconnectJob?.cancel()
         reconnectJob = null
+        backoffMs = MIN_BACKOFF_MS
         socket?.close(NORMAL_CLOSURE, "signed out")
         socket = null
-        pending.values.forEach { it.completeExceptionally(RealtimeOffline()) }
-        pending.clear()
+        failPending() // also says Disconnected, so who was online is forgotten
     }
 
     /** True when the socket is open and the typing state was handed to it. */

@@ -584,7 +584,7 @@ class RelayRepository(context: Context) {
     /** Removes this account from the server: messages, keys, contacts, reactions. Then forgets everything on this phone. */
     fun deleteAccount() {
         api.deleteAccount()
-        realtime.disconnect()
+        realtime.disconnectAll()
         wipeEncryption()
         session.clear()
     }

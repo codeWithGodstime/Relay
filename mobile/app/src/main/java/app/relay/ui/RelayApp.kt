@@ -43,6 +43,7 @@ import app.relay.RelayApplication
 import app.relay.crypto.E2eeException
 import app.relay.data.SecurityInfo
 import app.relay.data.api.RealtimeEvent
+import app.relay.data.api.OWNER_APP
 import app.relay.ui.security.SecurityScreen
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
@@ -293,8 +294,8 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
 
     // Real-time: the socket is open while signed in and drives every update here. Nothing polls.
     DisposableEffect(Unit) {
-        repo.realtime.connect()
-        onDispose { repo.realtime.disconnect() }
+        repo.realtime.connect(OWNER_APP)
+        onDispose { repo.realtime.disconnect(OWNER_APP) }
     }
 
     // Chat previews come from the phone's store, newest chat first.
