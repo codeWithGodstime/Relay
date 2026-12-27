@@ -59,6 +59,8 @@ data class MessagePreview(
     val keyChangeNote: Boolean = false,
     /** The note is about this phone's own account (it moved to a new phone), not about the contact. */
     val keyChangeSelf: Boolean = false,
+    /** Not a message: a line about a voice call. [outgoing] says who placed it. */
+    val callNote: Boolean = false,
 ) {
     /** Identity of the row on screen. It does not change when the server numbers a message. */
     val key: Long get() = localId ?: id

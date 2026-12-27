@@ -850,6 +850,7 @@ class RelayRepository(context: Context) {
             othersReactions = others,
             keyChangeNote = senderId == NOTE_SENDER || senderId == NOTE_SELF_SENDER,
             keyChangeSelf = senderId == NOTE_SELF_SENDER,
+            callNote = kind == CALL_KIND,
         )
     }
 
