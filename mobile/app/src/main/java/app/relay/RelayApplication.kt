@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Intent
 import android.os.Bundle
 import app.relay.call.CallManager
+import app.relay.call.CallNotifications
 import app.relay.call.CallPhase
 import app.relay.call.CallService
 import app.relay.call.CallTelecom
@@ -53,6 +54,10 @@ class RelayApplication : Application() {
 
             override fun onActivityStopped(activity: Activity) {
                 started.remove(activity)
+                // The app's own ringing stops with its last screen, but not for a turn of the phone.
+                if (started.isEmpty() && !activity.isChangingConfigurations) {
+                    CallNotifications.ringFromApp(this@RelayApplication, false)
+                }
             }
 
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
@@ -77,8 +82,12 @@ class RelayApplication : Application() {
         }
     }
 
-    /** With notifications refused nothing else shows a ringing call. The call screen follows the call by itself. */
+    /**
+     * With notifications refused nothing else shows a ringing call, or sounds for it. The call screen follows the call
+     * by itself.
+     */
     private fun showRinging(call: CallUi?) {
+        CallNotifications.ringFromApp(this, call?.phase == CallPhase.Incoming && started.isNotEmpty())
         if (call == null) return
         // Also when the notification opened it.
         if (started.any { it is CallActivity }) {

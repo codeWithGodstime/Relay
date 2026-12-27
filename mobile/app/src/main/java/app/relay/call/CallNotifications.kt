@@ -8,7 +8,13 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.os.Build
 import android.os.SystemClock
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
@@ -33,21 +39,74 @@ object CallNotifications {
     /** The [CallUi.session] of the last incoming call whose notification went up, and so has sounded. */
     private var rang = 0
 
+    private val ringPattern = longArrayOf(0, 1000, 1000)
+    private val ringAttributes: AudioAttributes by lazy {
+        AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
+    }
+
+    /** Whether [ringFromApp] is ringing now, and what plays its ringtone. */
+    private var appRinging = false
+    private var ringtone: MediaPlayer? = null
+
     private fun createChannels(context: Context) {
         val incoming = NotificationChannel(CHANNEL_INCOMING, "Incoming calls", NotificationManager.IMPORTANCE_HIGH)
-        incoming.setSound(
-            Settings.System.DEFAULT_RINGTONE_URI,
-            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
-        )
+        incoming.setSound(Settings.System.DEFAULT_RINGTONE_URI, ringAttributes)
         incoming.enableVibration(true)
-        incoming.vibrationPattern = longArrayOf(0, 1000, 1000)
+        incoming.vibrationPattern = ringPattern
         incoming.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         val ongoing = NotificationChannel(CHANNEL_ONGOING, "Ongoing calls", NotificationManager.IMPORTANCE_LOW)
         ongoing.setSound(null, null)
         val missed = NotificationChannel(CHANNEL_MISSED, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT)
         context.getSystemService(NotificationManager::class.java)
             .createNotificationChannels(listOf(incoming, ongoing, missed))
+    }
+
+    /**
+     * Rings from the app while [waiting], which is while a call rings with Relay on screen, when Android shows no
+     * notification to ring with: notifications are refused, or incoming calls are blocked. Never otherwise, so it
+     * does not play over the notification's sound, and a channel that the user made silent stays silent. Silent,
+     * vibrate and Do Not Disturb count as they do for a ringtone. Under Do Not Disturb it stays quiet for every
+     * caller, since the app cannot tell whom that lets through.
+     */
+    fun ringFromApp(context: Context, waiting: Boolean) {
+        val notifications = context.getSystemService(NotificationManager::class.java)
+        val wanted = waiting && (
+            !notifications.areNotificationsEnabled() ||
+                notifications.getNotificationChannel(CHANNEL_INCOMING)?.importance ==
+                NotificationManager.IMPORTANCE_NONE
+            )
+        if (wanted == appRinging) return
+        appRinging = wanted
+        val vibrator = context.getSystemService(Vibrator::class.java)
+        if (!wanted) {
+            ringtone?.release()
+            ringtone = null
+            vibrator.cancel()
+            return
+        }
+        val mode = context.getSystemService(AudioManager::class.java).ringerMode
+        if (mode == AudioManager.RINGER_MODE_SILENT ||
+            notifications.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL
+        ) return
+        val vibration = VibrationEffect.createWaveform(ringPattern, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            vibrator.vibrate(vibration, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_RINGTONE))
+        } else {
+            @Suppress("DEPRECATION")
+            vibrator.vibrate(vibration, ringAttributes)
+        }
+        if (mode != AudioManager.RINGER_MODE_NORMAL) return
+        val player = MediaPlayer()
+        // With no ringtone set, or one that cannot be read, the vibration is left.
+        runCatching {
+            player.setAudioAttributes(ringAttributes)
+            player.setDataSource(context, Settings.System.DEFAULT_RINGTONE_URI)
+            player.isLooping = true
+            player.setOnPreparedListener { it.start() }
+            player.prepareAsync()
+            ringtone = player
+        }.onFailure { player.release() }
     }
 
     /** Where the call stands, in words. Empty while the audio is up, where the time is shown instead. */
