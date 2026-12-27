@@ -8,6 +8,7 @@ from django.db import transaction
 
 from .calls import (
     MAX_OFFERS_PER_MINUTE,
+    MAX_UNACKED_CHARS,
     MAX_UNACKED_EVENTS,
     Call,
     ack_call,
@@ -19,6 +20,8 @@ from .calls import (
     push_tasks,
     start_timer,
     wake_phone,
+    write_safely,
+    write_tasks,
 )
 from .models import Conversation, IdentityChange, MessageDelivery, PushToken
 from .presence import active_sockets, peers_presence, record_presence
@@ -41,6 +44,7 @@ from .services import (
     pending_for,
     send_message,
     set_reaction,
+    show_chat,
 )
 
 # Close code for "not signed in". Sent before accept, so the handshake is refused.
@@ -247,7 +251,9 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
                         await finish(call, reason, self.user.pk)
                     elif call_kind != "answer" or call.state == "ringing":
                         other = call.callee_id if self.user.pk == call.caller_id else call.caller_id
-                        if len(call.unacked.get(other, [])) >= MAX_UNACKED_EVENTS:
+                        waiting = call.unacked.get(other, [])
+                        characters = sum(len(item.get("ciphertext", "")) for item in waiting) + len(ciphertext or "")
+                        if len(waiting) >= MAX_UNACKED_EVENTS or characters > MAX_UNACKED_CHARS:
                             raise ServiceError("Too many call events are waiting.", status=429)
                         if call_kind == "answer":
                             call.state = "answered"

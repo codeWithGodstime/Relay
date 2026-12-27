@@ -32,6 +32,8 @@ MAX_CALL_SECONDS = 4 * 60 * 60
 MAX_OFFERS_PER_MINUTE = 6
 # Unacked events kept for one person in one call, to protect the server's memory. `end` does not count.
 MAX_UNACKED_EVENTS = 100
+# And the ciphertext characters those events may hold together.
+MAX_UNACKED_CHARS = 500_000
 
 
 @dataclass
