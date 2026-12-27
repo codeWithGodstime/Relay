@@ -7,6 +7,9 @@
          computer) until the user allows it. Requested at runtime from the main shell. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Voice calls. The microphone is asked for on the first call. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <application
         android:name=".RelayApplication"
