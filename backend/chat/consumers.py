@@ -230,6 +230,11 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
                             push = asyncio.create_task(wake_phone(call.callee_id))
                             push_tasks.add(push)
                             push.add_done_callback(push_tasks.discard)
+                            if not call.conversation.has_messages:
+                                # A first call in a new chat: the called person must see the chat.
+                                task = asyncio.create_task(write_safely(show_chat, call.conversation))
+                                write_tasks.add(task)
+                                task.add_done_callback(write_tasks.discard)
                 else:
                     if (
                         call is None
