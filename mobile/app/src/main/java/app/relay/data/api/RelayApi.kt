@@ -185,6 +185,11 @@ class RelayApi(
         request("POST", "devices/", JSONObject().put("model", model))
     }
 
+    /** Stores the token that wakes this phone for a call. An empty one only says that this app can take calls. */
+    fun uploadPushToken(token: String) {
+        request("PUT", "push-token/", JSONObject().put("token", token))
+    }
+
     /** Publishes (or replaces) this phone's identity, signed pre-key and Kyber pre-key. */
     fun uploadIdentity(upload: ApiIdentityUpload) {
         val body = JSONObject()

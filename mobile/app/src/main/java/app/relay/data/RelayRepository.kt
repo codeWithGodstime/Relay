@@ -105,6 +105,9 @@ class RelayRepository(context: Context) {
     /** Tells the server which phone model this account is using. Throws [ApiException] when the server is unreachable. */
     fun registerDevice() = api.registerDevice(Build.MODEL)
 
+    /** See [RelayApi.uploadPushToken]. Throws [ApiException] when the server is unreachable. */
+    fun uploadPushToken(token: String) = api.uploadPushToken(token)
+
     /** The safety number and key state for a 1:1 contact. Call from a background dispatcher. */
     fun securityInfo(peerPhone: String): SecurityInfo = SecurityInfo(
         code = e2ee.safetyNumber(session.phone, peerPhone),

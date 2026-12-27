@@ -372,6 +372,8 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
     // Keeps this phone's encryption keys on the server. They go first, because nobody can message this account
     // until they are there: retried with a growing wait until it works. Then the phone model is recorded (a failure
     // there is retried next launch). Pre-keys are topped up again when the server reports they are running low.
+    // Last, an empty push token says that this app can take calls; without it callers are told it is too old. It is
+    // retried on its own, so a failure does not upload the keys again.
     LaunchedEffect(Unit) {
         var wait = KEY_RETRY_FIRST_MS
         while (background { repo.maintainKeys() }.isFailure) {
@@ -379,6 +381,11 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
             wait = minOf(wait * 2, KEY_RETRY_MAX_MS)
         }
         background { repo.registerDevice() }
+        wait = KEY_RETRY_FIRST_MS
+        while (background { repo.uploadPushToken("") }.isFailure) {
+            delay(wait)
+            wait = minOf(wait * 2, KEY_RETRY_MAX_MS)
+        }
     }
 
     // Loads conversations and previews for the chats tab. A failure shows the offline banner and retries;
