@@ -14,6 +14,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Turns the screen off while the phone is at the ear. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- The service that keeps a call going with no screen open. MANAGE_OWN_CALLS is what its "phoneCall" type
          asks for. -->
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
