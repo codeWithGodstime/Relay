@@ -96,7 +96,7 @@ sealed class RealtimeEvent {
     data object KeysLow : RealtimeEvent()
 }
 
-/** The signed-in screens are open. */
+/** The signed-in screens are open. Each window adds its own suffix. */
 const val OWNER_APP = "app"
 
 /** A call is ringing or running, which can be with no screen open. */

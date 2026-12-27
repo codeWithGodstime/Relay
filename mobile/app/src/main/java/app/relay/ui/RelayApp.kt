@@ -81,6 +81,7 @@ import app.relay.ui.onboarding.ProfileSetupScreen
 import app.relay.ui.onboarding.SplashScreen
 import app.relay.ui.onboarding.VerifyCodeScreen
 import app.relay.ui.settings.SettingsScreen
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -293,9 +294,12 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
     }
 
     // Real-time: the socket is open while signed in and drives every update here. Nothing polls.
+    // Each window holds it under its own name. An old window can be destroyed after its replacement has connected,
+    // and must give up only its own hold.
+    val socketOwner = remember { "$OWNER_APP-${UUID.randomUUID()}" }
     DisposableEffect(Unit) {
-        repo.realtime.connect(OWNER_APP)
-        onDispose { repo.realtime.disconnect(OWNER_APP) }
+        repo.realtime.connect(socketOwner)
+        onDispose { repo.realtime.disconnect(socketOwner) }
     }
 
     // Chat previews come from the phone's store, newest chat first.
