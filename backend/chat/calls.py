@@ -14,7 +14,11 @@ from dataclasses import dataclass, field
 
 from channels.db import database_sync_to_async
 from channels.layers import get_channel_layer
+from django.conf import settings
+from django.utils import timezone
 
+from .models import PushToken
+from .push import send_call_push
 from .realtime import user_group
 from .services import record_missed_call
 
@@ -65,6 +69,10 @@ offer_times: dict[int, list[float]] = {}
 
 # The event loop holds tasks weakly, so the timers are kept here until they are done.
 timer_tasks: set[asyncio.Task] = set()
+# The wake_phone tasks, kept the same way.
+push_tasks: set[asyncio.Task] = set()
+# Whether this process has said that Firebase is not set up.
+push_warned = False
 
 
 async def deliver(call: Call, user_id: int, event: dict) -> None:
@@ -86,6 +94,28 @@ async def deliver(call: Call, user_id: int, event: dict) -> None:
     call.next_seq[user_id] += 1
     call.unacked[user_id].append(item)
     await get_channel_layer().group_send(user_group(user_id), {**item, "type": "chat.call", "age_ms": call.age_ms()})
+
+
+async def wake_phone(user_id: int) -> None:
+    """
+    Sends the push that wakes this person's app for a call. Runs as its own task, so the caller never waits for
+    Firebase. The send has its own thread: the database thread is shared by everyone.
+    """
+    global push_warned
+    if not settings.FIREBASE_CREDENTIALS:
+        if not push_warned:
+            push_warned = True
+            logger.warning("RELAY_FIREBASE_CREDENTIALS is not set, so calls only ring in an open app.")
+        return
+    try:
+        rows = PushToken.objects.filter(user_id=user_id)
+        token = await database_sync_to_async(rows.values_list("token", flat=True).first)()
+        if token and not await asyncio.to_thread(send_call_push, token):
+            # Only if it is still the same: the phone may have uploaded a new token while Firebase was answering.
+            await database_sync_to_async(rows.filter(token=token).update)(token="", updated_at=timezone.now())
+    except Exception as exc:
+        # No traceback: a database error can quote the token.
+        logger.warning("Could not wake a phone for a call: %s", type(exc).__name__)
 
 
 async def finish(call: Call, reason: str, by: int | None) -> None:

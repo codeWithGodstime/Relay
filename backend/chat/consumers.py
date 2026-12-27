@@ -1,3 +1,4 @@
+import asyncio
 import time
 import uuid
 
@@ -15,7 +16,9 @@ from .calls import (
     finish,
     offer_times,
     pending_calls,
+    push_tasks,
     start_timer,
+    wake_phone,
 )
 from .models import Conversation, IdentityChange, MessageDelivery, PushToken
 from .presence import active_sockets, peers_presence, record_presence
@@ -219,6 +222,10 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
                             await finish(old, "ended", self.user.pk)
                         if call.state != "ended":
                             await deliver(call, call.callee_id, {"kind": "offer", "ciphertext": ciphertext})
+                            # Also when a socket is open: Android can freeze an app without closing its socket.
+                            push = asyncio.create_task(wake_phone(call.callee_id))
+                            push_tasks.add(push)
+                            push.add_done_callback(push_tasks.discard)
                 else:
                     if (
                         call is None
