@@ -710,8 +710,19 @@ class CallManager(context: Context, private val repo: RelayRepository) {
             call.declined -> CallEnd.Rejected
             else -> CallEnd.Remote
         }
-        if (reason == null) call.sender.stop() else sendEnd(call.sender, reason)
-        writeLine(call, endedHere = reason != null)
+        // This phone gave up before the server took its answer. The server stores a missed call when the other phone
+        // gave up first, but not for this "end", unless it says "blocked".
+        val unsentAnswer = !call.outgoing && call.answered && !call.answerSent && call.connectedAt == null
+        when {
+            reason == null -> call.sender.stop()
+            // When the "end" goes through at once the call was still on, and the line is this phone's to write. When it
+            // does not, the other phone may have given up unheard, so the server is left to write it either way.
+            unsentAnswer && reason == "ended" -> sendEnd(call.sender, reason, "blocked") {
+                repo.addCallLine(call.conversationId, false, MISSED_CALL_TEXT)
+            }
+            else -> sendEnd(call.sender, reason)
+        }
+        writeLine(call)
         if (message == null || !call.visible) {
             clear()
         } else {
@@ -736,23 +747,24 @@ class CallManager(context: Context, private val repo: RelayRepository) {
     }
 
     /** Holds the socket open until the "end" is out, also with no screen open, so that a cancel arrives. */
-    private fun sendEnd(sender: CallSender, reason: String) {
+    private fun sendEnd(sender: CallSender, reason: String, laterReason: String = reason, atOnce: () -> Unit = {}) {
         val owner = "$OWNER_CALL-end-${sender.callId}"
         repo.realtime.connect(owner)
-        sender.end(reason).invokeOnCompletion { repo.realtime.disconnect(owner) }
+        sender.end(reason, laterReason, atOnce).invokeOnCompletion { repo.realtime.disconnect(owner) }
     }
 
     /**
      * The call's line in the chat. A call that rang here unanswered gets none: the server sends "Missed voice call" for
-     * it, as it does when the caller gave up before this phone's answer arrived.
+     * it, as it does when the caller gave up before this phone's answer arrived. See [finish] for an answer given up
+     * here before the server had it.
      */
-    private fun writeLine(call: Call, endedHere: Boolean) {
+    private fun writeLine(call: Call) {
         val connectedAt = call.connectedAt
         val text = when {
             connectedAt != null -> callDurationText((SystemClock.elapsedRealtime() - connectedAt) / 1000)
             call.declined -> "Declined"
-            call.outgoing -> if (call.reached) NO_ANSWER else null
-            call.answered && (call.answerSent || endedHere) -> MISSED_CALL_TEXT
+            call.outgoing -> if (call.reached || call.sender.offerMayBeOut) NO_ANSWER else null
+            call.answered && call.answerSent -> MISSED_CALL_TEXT
             else -> null
         }
         if (text != null) repo.addCallLine(call.conversationId, call.outgoing, text)
