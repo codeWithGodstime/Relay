@@ -33,6 +33,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import app.relay.RelayApplication
 import app.relay.call.AudioRoute
+import app.relay.call.CallNotifications
 import app.relay.call.CallPhase
 import app.relay.call.CallService
 import app.relay.call.CallUi
@@ -54,8 +55,10 @@ class CallActivity : ComponentActivity() {
     /** The id of the call that the microphone dialog is up for. */
     private var askingFor by mutableStateOf<String?>(null)
 
-    /** The notification's Answer was pressed: done once the screen is up, which unlocking needs. */
-    private var answerAsked = false
+    /**
+     * The id of the call whose notification's Answer was pressed: answered once the screen is up, which unlocking needs.
+     */
+    private var answerAsked: String? = null
     private var unlocking = false
 
     /** Turns the screen off while something is near it. Null on a phone that cannot. */
@@ -100,7 +103,9 @@ class CallActivity : ComponentActivity() {
         volumeControlStream = AudioManager.STREAM_VOICE_CALL
         askingFor = savedInstanceState?.getString(ASKING_FOR)
         // Not when made again: the intent is the same one as before.
-        if (savedInstanceState == null) answerAsked = intent.action == ANSWER
+        if (savedInstanceState == null && intent.action == ANSWER) {
+            answerAsked = intent.getStringExtra(CallNotifications.CALL_ID)
+        }
         holdProximityAtTheEar()
         setContent {
             RelayTheme {
@@ -120,7 +125,7 @@ class CallActivity : ComponentActivity() {
                         CallScreen(
                             call = it,
                             routes = routes,
-                            onAnswer = ::answer,
+                            onAnswer = { answer(it.callId) },
                             onDecline = calls::decline,
                             onHangUp = calls::hangUp,
                             onToggleMute = calls::toggleMute,
@@ -137,14 +142,14 @@ class CallActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == ANSWER) answerAsked = true
+        if (intent.action == ANSWER) answerAsked = intent.getStringExtra(CallNotifications.CALL_ID)
     }
 
     override fun onResume() {
         super.onResume()
-        if (answerAsked) {
-            answerAsked = false
-            answer()
+        answerAsked?.let {
+            answerAsked = null
+            answer(it)
         }
     }
 
@@ -159,10 +164,10 @@ class CallActivity : ComponentActivity() {
         if (kept.refused != null && !unlocking && !isChangingConfigurations) finish()
     }
 
-    /** Answers the ringing call, after asking for the microphone when that is missing. */
-    private fun answer() {
+    /** Answers the ringing call if it is [callId], after asking for the microphone when that is missing. */
+    private fun answer(callId: String) {
         val call = calls.call.value
-        if (call?.phase != CallPhase.Incoming || askingFor != null) return
+        if (call?.callId != callId || call.phase != CallPhase.Incoming || askingFor != null) return
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             CallService.answer(this)
             return

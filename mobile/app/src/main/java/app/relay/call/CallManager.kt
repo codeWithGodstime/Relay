@@ -84,6 +84,9 @@ class CallManager(context: Context, private val repo: RelayRepository) {
     ) {
         lateinit var sender: CallSender
         var session = 0
+
+        /** The ids this call had before, which a button of its notification may still name. */
+        var formerIds = emptyList<String>()
         var phase = if (outgoing) CallPhase.Dialing else CallPhase.Incoming
 
         /** False while an incoming call is still being checked, and nothing is shown. */
@@ -227,14 +230,16 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         }
     }
 
-    fun decline() = post {
+    fun decline(callId: String? = null) = post {
         val call = liveCall()
-        if (call != null && call.phase == CallPhase.Incoming) refuse(call)
+        val meant = callId == null || callId == call?.id
+        if (call != null && meant && call.phase == CallPhase.Incoming) refuse(call)
     }
 
-    /** Ends the call, or declines it while it still rings here. */
-    fun hangUp() = post {
+    /** Ends the call, or declines it while it still rings here. With [callId] only if that is, or was, its id. */
+    fun hangUp(callId: String? = null) = post {
         val call = liveCall() ?: return@post
+        if (callId != null && callId != call.id && callId !in call.formerIds) return@post
         if (call.phase == CallPhase.Incoming) refuse(call) else finish(call, CALL_ENDED, "ended")
     }
 
@@ -541,6 +546,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         val call = newCall(UUID.randomUUID().toString(), old.conversationId, old.phone, old.name, outgoing = true)
         call.redialled = true
         call.session = old.session
+        call.formerIds = old.formerIds + old.id
         call.saved = old.saved
         call.reached = old.reached
         call.ringUntil = old.ringUntil
@@ -643,6 +649,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
     private suspend fun join(own: Call, event: CallEvent, offer: OpenedCall, payload: CallPayload) {
         val call = incoming(event, offer, payload, own.name)
         call.session = own.session
+        call.formerIds = own.formerIds + own.id
         call.saved = own.saved
         call.visible = true
         call.answered = true

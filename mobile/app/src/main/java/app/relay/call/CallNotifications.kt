@@ -185,7 +185,7 @@ object CallNotifications {
         if (call == null) return builder.setContentTitle("Relay voice call").build()
 
         val name = call.name.ifBlank { "Relay" }
-        val open = activity(context, null)
+        val open = activity(context, null, null)
         builder.setContentTitle(name).setContentText(status(call).ifEmpty { null }).setContentIntent(open)
         if (call.phase == CallPhase.Ended) return builder.build()
 
@@ -201,17 +201,21 @@ object CallNotifications {
         if (ringing) {
             builder.setStyle(
                 NotificationCompat.CallStyle.forIncomingCall(
-                    person, action(context, CallActionReceiver.DECLINE), activity(context, CallActivity.ANSWER),
+                    person,
+                    action(context, CallActionReceiver.DECLINE, call.callId),
+                    activity(context, CallActivity.ANSWER, call.callId),
                 )
             )
             builder.setFullScreenIntent(open, true).setPriority(NotificationCompat.PRIORITY_MAX)
                 .setTimeoutAfter(RING_LIMIT_MS)
         } else if (foreground) {
             builder.setStyle(
-                NotificationCompat.CallStyle.forOngoingCall(person, action(context, CallActionReceiver.END))
+                NotificationCompat.CallStyle.forOngoingCall(
+                    person, action(context, CallActionReceiver.END, call.callId),
+                )
             )
         } else {
-            builder.addAction(R.drawable.ic_call, "End", action(context, CallActionReceiver.END))
+            builder.addAction(R.drawable.ic_call, "End", action(context, CallActionReceiver.END, call.callId))
         }
         return builder.build().also { if (ringing) it.flags = it.flags or Notification.FLAG_INSISTENT }
     }
@@ -238,20 +242,29 @@ object CallNotifications {
         context.getSystemService(NotificationManager::class.java).cancel(ID)
     }
 
-    /** Opens the call screen, and with [CallActivity.ANSWER] answers from there. */
-    private fun activity(context: Context, action: String?): PendingIntent = PendingIntent.getActivity(
+    /**
+     * Opens the call screen, and with [CallActivity.ANSWER] answers the call [callId] from there.
+     *
+     * A button has a request code of its call's own. With one code for all calls, a new call would put its id into the
+     * buttons of the one before, since extras do not tell two PendingIntents apart.
+     */
+    private fun activity(context: Context, action: String?, callId: String?): PendingIntent = PendingIntent.getActivity(
         context,
-        if (action == null) 0 else 1,
-        Intent(context, CallActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        callId?.hashCode() ?: 0,
+        Intent(context, CallActivity::class.java).setAction(action).putExtra(CALL_ID, callId)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    private fun action(context: Context, action: String): PendingIntent = PendingIntent.getBroadcast(
+    private fun action(context: Context, action: String, callId: String): PendingIntent = PendingIntent.getBroadcast(
         context,
-        0,
-        Intent(context, CallActionReceiver::class.java).setAction(action),
+        callId.hashCode(),
+        Intent(context, CallActionReceiver::class.java).setAction(action).putExtra(CALL_ID, callId),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
+
+    /** In the intent of a button, the [CallUi.callId] of the call it was shown for. */
+    const val CALL_ID = "callId"
 }
 
 /**
@@ -263,9 +276,11 @@ class CallActionReceiver : BroadcastReceiver() {
         val calls = (context.applicationContext as RelayApplication).callManager
         // Left over from a process that has gone.
         if (calls.call.value == null) return CallNotifications.cancel(context)
+        // Whether the button's call is still the current one is for the CallManager to tell, which alone knows at once.
+        val callId = intent.getStringExtra(CallNotifications.CALL_ID) ?: return
         when (intent.action) {
-            DECLINE -> calls.decline()
-            END -> calls.hangUp()
+            DECLINE -> calls.decline(callId)
+            END -> calls.hangUp(callId)
             else -> return
         }
         // With no service running, keeps the process awake long enough to send the word to the other phone.
