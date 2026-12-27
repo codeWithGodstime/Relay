@@ -16,10 +16,13 @@ Run the server commands on the droplet with `sudo`. Never paste the secret into 
    ```sh
    sudo ufw status verbose
    sudo ss -tulpn
+   sudo ss -uln
    sudo certbot certificates
    ```
 
    Note which ports Nginx uses (80 and 443), whether ufw is active, and the certificate's name and path. If ufw is inactive, do not turn it on in this guide. Skip the ufw commands in step 7.
+
+   Check the UDP list from `ss -uln` with care. coturn must allow the droplet's own public address as a peer, so anyone with a Relay account can reach, through the relay, every UDP service that listens on that address or on `0.0.0.0` or `[::]`. The firewall does not stop this. Services on `127.0.0.1` or `[::1]` only are not reachable, and the system's DHCP client (port 68) is normal. For anything else, find its program with `sudo ss -ulpn`. If you do not know what it is or what uses it, stop here and find out before installing coturn. If it does not need to be public, have it listen on `127.0.0.1` only, using its own settings, after checking that neither the site nor your own access depends on it.
 
 2. Install coturn. This does not change Nginx.
 
