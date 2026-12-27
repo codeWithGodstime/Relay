@@ -28,7 +28,7 @@ Run the server commands on the droplet with `sudo`. Never paste the secret into 
    sudo apt install -y coturn
    ```
 
-   The package includes `turnutils_uclient`, used in step 11.
+   The package includes `turnutils_uclient`, used in step 10.
 
 3. Keep the packaged config, then write ours. `cp -n` keeps an existing backup instead of overwriting it.
 
@@ -41,7 +41,7 @@ Run the server commands on the droplet with `sudo`. Never paste the secret into 
    sudo chmod 640 /etc/turnserver.conf
    ```
 
-   Run the first two commands from the root of your clone of this repo. In `nano`, replace `REPLACE_ME_TURN_HOST` (in `realm` and the certificate paths) and `REPLACE_ME_DROPLET_PUBLIC_IP` (in `allowed-peer-ip`). The `sed` line writes the secret into the file. You will need the same value in step 10, so read it on the server with `sudo grep static-auth-secret /etc/turnserver.conf`, and keep it out of chat and git.
+   Run the first two commands from the root of your clone of this repo. In `nano`, replace `REPLACE_ME_TURN_HOST` (in `realm` and the certificate paths) and `REPLACE_ME_DROPLET_PUBLIC_IP` (in `allowed-peer-ip`). The `sed` line writes the secret into the file. You will need the same value in step 9, so read it on the server with `sudo grep static-auth-secret /etc/turnserver.conf`, and keep it out of chat and git.
 
 4. Turn the service on. Ubuntu ships coturn switched off.
 
@@ -93,7 +93,8 @@ Run the server commands on the droplet with `sudo`. Never paste the secret into 
 8. Start coturn and check it, then check that the live site still answers.
 
    ```sh
-   sudo systemctl enable --now coturn
+   sudo systemctl enable coturn
+   sudo systemctl restart coturn
    systemctl status coturn --no-pager
    sudo journalctl -u coturn -n 50 --no-pager
    sudo systemctl status nginx --no-pager
