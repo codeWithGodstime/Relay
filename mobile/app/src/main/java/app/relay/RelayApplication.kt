@@ -3,6 +3,7 @@ package app.relay
 import android.app.Application
 import app.relay.call.CallManager
 import app.relay.call.CallService
+import app.relay.call.CallTelecom
 import app.relay.data.RelayRepository
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -31,10 +32,13 @@ class RelayApplication : Application() {
 
     /** The one place that tells Android about the current call, with a screen open or not. */
     private fun watch(calls: CallManager) {
+        val telecom = CallTelecom(this, calls)
         MainScope().launch {
             // Muting shows nowhere outside the call screen.
             calls.call.map { it?.copy(muted = false) }.distinctUntilChanged().collect {
+                // The notification first: Android wants to see it soon after it hears of the call.
                 CallService.show(this@RelayApplication, it)
+                telecom.update(it)
             }
         }
     }

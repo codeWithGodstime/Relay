@@ -34,9 +34,18 @@ import org.json.JSONObject
 /** Where the current call stands. [RingingOut] is a call of this phone's that is ringing on the other one. */
 enum class CallPhase { Dialing, RingingOut, Incoming, Connecting, Active, Reconnecting, Ended }
 
+/** How the last call ended, as far as Android's telecom system wants to know. */
+enum class CallEnd { Local, Remote, Missed, Rejected }
+
+/** One place the call's audio can go. */
+data class AudioRoute(val kind: Kind, val name: String, val selected: Boolean) {
+    enum class Kind { Earpiece, Speaker, Bluetooth, Headset, Other }
+}
+
 /**
  * What the screens and notifications show of the current call. [connectedAtMs] is when the audio first connected, on
- * the clock of [SystemClock.elapsedRealtime], not the time of day. [message] is only set when [phase] is Ended.
+ * the clock of [SystemClock.elapsedRealtime], not the time of day. [message] is only set when [phase] is Ended. [session]
+ * stays the same when [callId] changes under a call that goes on: both called at once, or the offer was sent again.
  */
 data class CallUi(
     val callId: String,
@@ -48,6 +57,7 @@ data class CallUi(
     val connectedAtMs: Long?,
     val muted: Boolean,
     val message: String?,
+    val session: Int,
 )
 
 /**
@@ -68,6 +78,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         val outgoing: Boolean,
     ) {
         lateinit var sender: CallSender
+        var session = 0
         var phase = if (outgoing) CallPhase.Dialing else CallPhase.Incoming
 
         /** False while an incoming call is still being checked, and nothing is shown. */
@@ -135,6 +146,18 @@ class CallManager(context: Context, private val repo: RelayRepository) {
 
     private val state = MutableStateFlow<CallUi?>(null)
     val call: StateFlow<CallUi?> = state.asStateFlow()
+
+    /** Set before [call] shows the end, or goes to null. */
+    @Volatile
+    var lastEnd = CallEnd.Local
+        private set
+    private var sessions = 0
+
+    private val routes = MutableStateFlow<List<AudioRoute>>(emptyList())
+
+    /** Where the call's audio can go, and where it goes now. Empty while nothing can tell. */
+    val audioRoutes: StateFlow<List<AudioRoute>> = routes.asStateFlow()
+    private var switchRoute: (AudioRoute) -> Unit = {}
 
     init {
         @OptIn(ExperimentalCoroutinesApi::class)
@@ -215,6 +238,15 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         publish()
     }
 
+    /** Moves the audio to one of [audioRoutes]. */
+    fun chooseRoute(route: AudioRoute) = post { switchRoute(route) }
+
+    /** For whatever can move the audio: where it can go, and [choose] to move it there. */
+    fun offerRoutes(offered: List<AudioRoute>, choose: (AudioRoute) -> Unit) = post {
+        switchRoute = choose
+        routes.value = offered
+    }
+
     fun setHeld(held: Boolean) = post {
         val call = liveCall() ?: return@post
         call.held = held
@@ -230,6 +262,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
 
     private fun newCall(id: String, conversationId: Long, phone: String, name: String, outgoing: Boolean): Call {
         val call = Call(id, conversationId, phone, name, outgoing)
+        call.session = ++sessions
         call.sender = CallSender(background, repo, conversationId, id, phone, outgoing) { kind, error ->
             post { if (isLive(call)) sent(call, kind, error) }
         }
@@ -468,6 +501,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
     private suspend fun redial(old: Call) {
         val call = newCall(UUID.randomUUID().toString(), old.conversationId, old.phone, old.name, outgoing = true)
         call.redialled = true
+        call.session = old.session
         call.reached = old.reached
         call.ringUntil = old.ringUntil
         call.iceServers = old.iceServers
@@ -547,6 +581,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
      */
     private suspend fun join(own: Call, event: CallEvent, offer: CallPayload) {
         val call = incoming(event, offer, own.name)
+        call.session = own.session
         call.visible = true
         call.answered = true
         call.phase = CallPhase.Connecting
@@ -643,6 +678,14 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         if (!isLive(call)) return
         drop(call)
         call.message = message
+        lastEnd = when {
+            reason == "declined" -> CallEnd.Rejected
+            reason != null -> CallEnd.Local
+            // The other phone or the server ended it.
+            !call.outgoing && !call.answered -> CallEnd.Missed
+            call.declined -> CallEnd.Rejected
+            else -> CallEnd.Remote
+        }
         if (reason == null) call.sender.stop() else sendEnd(call.sender, reason)
         writeLine(call, endedHere = reason != null)
         if (message == null || !call.visible) {
@@ -723,6 +766,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
                 connectedAtMs = it.connectedAt,
                 muted = it.muted,
                 message = it.message,
+                session = it.session,
             )
         }
     }

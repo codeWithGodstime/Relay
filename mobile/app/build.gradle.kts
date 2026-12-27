@@ -134,6 +134,8 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     // NotificationCompat's call style.
     implementation(libs.androidx.core.ktx)
+    // Calls in Android's telecom system, for headset and car buttons and the audio routes.
+    implementation(libs.androidx.core.telecom)
     // WebSocket client for real-time events. java.net.http is not available below API 33.
     implementation(libs.okhttp)
     // Voice calls. Its 64-bit native libraries are 16 KB aligned.

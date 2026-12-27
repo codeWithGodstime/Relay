@@ -1,0 +1,245 @@
+package app.relay.call
+
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.telecom.DisconnectCause
+import androidx.core.net.toUri
+import androidx.core.telecom.CallAttributesCompat
+import androidx.core.telecom.CallControlScope
+import androidx.core.telecom.CallEndpointCompat
+import androidx.core.telecom.CallsManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Tells Android's telecom system about the current call, so that headset, watch and car buttons work, a normal phone
+ * call and this one take turns, and the audio can be moved. One telecom session lasts as long as one [CallUi.session].
+ *
+ * Telecom is an extra: a call that it took and then loses goes on without it, with the speaker and the earpiece switched
+ * here instead.
+ *
+ * Main thread only.
+ */
+class CallTelecom(private val context: Context, private val calls: CallManager) {
+    /** The call as it is now, and once it is over, how it ended. */
+    private data class State(val call: CallUi, val end: CallEnd?)
+
+    private class Session(val id: Int, val state: MutableStateFlow<State>) {
+        lateinit var job: Job
+
+        /** What talks to telecom inside the session. */
+        var work: Job? = null
+
+        /** A headset, watch or car answered, so telecom must not be told again. */
+        var answeredByTelecom = false
+
+        /** Telecom asked for the end. */
+        var disconnected = false
+
+        /** Telecom stopped carrying the call. */
+        var lost = false
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val audio = context.getSystemService(AudioManager::class.java)
+    private var telecom: CallsManager? = null
+    private var session: Session? = null
+
+    /** The session before [session], which has to be gone before telecom takes the next one. */
+    private var previous: Job? = null
+
+    /** The audio mode to go back to, while the audio is switched here and not by telecom. */
+    private var modeBefore: Int? = null
+
+    fun update(call: CallUi?) {
+        session?.let {
+            if (call == null || call.phase == CallPhase.Ended || call.session != it.id) end(it)
+        }
+        if (call == null || call.phase == CallPhase.Ended) return
+        val current = session ?: start(call)
+        current.state.value = State(call, null)
+        if (current.lost) switchHere(call)
+    }
+
+    private fun start(call: CallUi): Session {
+        val new = Session(call.session, MutableStateFlow(State(call, null)))
+        session = new
+        val before = previous
+        new.job = scope.launch {
+            before?.join()
+            // Over already, while the one before was let go of.
+            if (new.state.value.end != null) return@launch
+            var added = false
+            try {
+                val attributes = CallAttributesCompat(
+                    displayName = call.name.ifBlank { "Relay" },
+                    // Not the number: what telecom is given can reach other devices and system logs.
+                    address = "sip:relay".toUri(),
+                    direction = if (call.outgoing) {
+                        CallAttributesCompat.DIRECTION_OUTGOING
+                    } else {
+                        CallAttributesCompat.DIRECTION_INCOMING
+                    },
+                    callType = CallAttributesCompat.CALL_TYPE_AUDIO_CALL,
+                )
+                registered().addCall(
+                    attributes,
+                    onAnswer = { answered(new) },
+                    onDisconnect = { disconnected(new) },
+                    onSetActive = { if (session === new) calls.setHeld(false) },
+                    onSetInactive = { if (session === new) calls.setHeld(true) },
+                ) {
+                    added = true
+                    val control = this
+                    if (!new.disconnected) new.work = launch { control.carry(new) }
+                }
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                // Android would not take the call, for example during another one.
+                if (!added && session === new) calls.busyBySystem()
+            }
+            if (added && session === new && !new.disconnected) {
+                new.lost = true
+                switchHere(new.state.value.call)
+            }
+        }
+        return new
+    }
+
+    private fun end(ended: Session) {
+        ended.state.value = ended.state.value.copy(end = calls.lastEnd)
+        session = null
+        previous = ended.job
+        // Telecom may never answer, and the next call must not wait for it.
+        scope.launch { if (withTimeoutOrNull(RELEASE_MS) { ended.job.join() } == null) ended.job.cancel() }
+        calls.offerRoutes(emptyList()) {}
+        modeBefore?.let {
+            speaker(false)
+            audio.mode = it
+            modeBefore = null
+        }
+    }
+
+    private fun registered(): CallsManager = telecom ?: CallsManager(context).also {
+        it.registerAppWithTelecom(CallsManager.CAPABILITY_BASELINE)
+        telecom = it
+    }
+
+    /** Passes on what happens to the call, until it is over. */
+    private suspend fun CallControlScope.carry(of: Session) = coroutineScope {
+        val control = this@carry
+        // A child of this coroutine, so that both stop together.
+        val endpoints = launch {
+            combine(availableEndpoints, currentCallEndpoint) { all, current -> all to current }
+                .collect { (all, current) -> offer(of, control, all, current) }
+        }
+        var answered = of.state.value.call.outgoing
+        var active = false
+        of.state.takeWhile { it.end == null }.collect { (call, _) ->
+            if (!answered && call.phase != CallPhase.Incoming) {
+                answered = true
+                if (!of.answeredByTelecom) {
+                    withTimeoutOrNull(RELEASE_MS) { answer(CallAttributesCompat.CALL_TYPE_AUDIO_CALL) }
+                }
+            }
+            if (!active && call.phase == CallPhase.Active) {
+                active = true
+                withTimeoutOrNull(RELEASE_MS) { setActive() }
+            }
+        }
+        // Telecom takes no "busy": that is one more way for the other side to end it.
+        val cause = when (of.state.value.end) {
+            CallEnd.Remote -> DisconnectCause.REMOTE
+            CallEnd.Missed -> DisconnectCause.MISSED
+            CallEnd.Rejected -> DisconnectCause.REJECTED
+            else -> DisconnectCause.LOCAL
+        }
+        disconnect(DisconnectCause(cause))
+        endpoints.cancel()
+    }
+
+    /** A headset, watch or car pressed answer. When the microphone cannot be had, the call keeps ringing here. */
+    private fun answered(of: Session) {
+        if (session !== of || of.state.value.call.phase != CallPhase.Incoming) return
+        of.answeredByTelecom = true
+        CallService.answer(context)
+    }
+
+    /** A button or the system ended the call. It is not told back: telecom knows. */
+    private fun disconnected(of: Session) {
+        of.disconnected = true
+        if (session === of) calls.hangUp()
+        // Lets the session finish.
+        of.work?.cancel()
+    }
+
+    private fun offer(of: Session, control: CallControlScope, all: List<CallEndpointCompat>, current: CallEndpointCompat) {
+        if (session !== of) return
+        val routes = all.map { AudioRoute(kind(it), it.name.toString(), it.identifier == current.identifier) }
+        calls.offerRoutes(routes) { route ->
+            scope.launch {
+                val to = all.firstOrNull { kind(it) == route.kind && it.name.toString() == route.name }
+                if (to != null && session === of) control.requestEndpointChange(to)
+            }
+        }
+    }
+
+    private fun kind(endpoint: CallEndpointCompat) = when (endpoint.type) {
+        CallEndpointCompat.TYPE_EARPIECE -> AudioRoute.Kind.Earpiece
+        CallEndpointCompat.TYPE_SPEAKER -> AudioRoute.Kind.Speaker
+        CallEndpointCompat.TYPE_BLUETOOTH -> AudioRoute.Kind.Bluetooth
+        CallEndpointCompat.TYPE_WIRED_HEADSET -> AudioRoute.Kind.Headset
+        else -> AudioRoute.Kind.Other
+    }
+
+    /** Sets up the audio without telecom. Not while it rings: the audio mode would move the ringtone. */
+    private fun switchHere(call: CallUi) {
+        if (call.phase == CallPhase.Incoming || modeBefore != null) return
+        modeBefore = audio.mode
+        audio.mode = AudioManager.MODE_IN_COMMUNICATION
+        offerHere(speakerOn = false)
+    }
+
+    private fun offerHere(speakerOn: Boolean) {
+        val routes = listOf(
+            AudioRoute(AudioRoute.Kind.Earpiece, "Phone", !speakerOn),
+            AudioRoute(AudioRoute.Kind.Speaker, "Speaker", speakerOn),
+        )
+        calls.offerRoutes(routes) { route ->
+            scope.launch {
+                if (modeBefore == null) return@launch
+                val on = route.kind == AudioRoute.Kind.Speaker
+                speaker(on)
+                offerHere(on)
+            }
+        }
+    }
+
+    private fun speaker(on: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            @Suppress("DEPRECATION")
+            audio.isSpeakerphoneOn = on
+        } else if (on) {
+            audio.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                ?.let(audio::setCommunicationDevice)
+        } else {
+            audio.clearCommunicationDevice()
+        }
+    }
+
+    private companion object {
+        const val RELEASE_MS = 3_000L
+    }
+}
