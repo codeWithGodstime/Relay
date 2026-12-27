@@ -28,7 +28,9 @@ import kotlinx.coroutines.Deferred
 class CallService : Service() {
     private val calls get() = (application as RelayApplication).callManager
     private var inForeground = false
-    private var microphone = false
+
+    /** The [CallUi.session] that the microphone type was added for, or 0. */
+    private var microphoneFor = 0
     private var lastStartId = 0
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -55,8 +57,12 @@ class CallService : Service() {
     }
 
     private fun update(call: CallUi) {
-        if (needsMicrophone(call) && !microphone) {
+        val added = microphoneFor == call.session
+        if (needsMicrophone(call) && !added) {
             if (!enterForeground(call, true)) calls.microphoneFailed()
+        } else if (!added && microphoneFor != 0) {
+            // A new call rings right after one that had the microphone, which it may not have before the user acts.
+            enterForeground(call, false)
         } else {
             CallNotifications.post(this, call, inForeground)
         }
@@ -64,10 +70,11 @@ class CallService : Service() {
 
     /**
      * Goes to the foreground, or changes the type and notification there. False when [withMicrophone] was asked for and
-     * is not allowed. Once added, the microphone stays until the service stops.
+     * is not allowed. Once added, the microphone stays for as long as that call lasts.
      */
     private fun enterForeground(call: CallUi?, withMicrophone: Boolean): Boolean {
-        val wanted = microphone || (withMicrophone && mayRecord())
+        val kept = call != null && call.session == microphoneFor
+        val wanted = kept || (withMicrophone && mayRecord())
         var type = 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
         if (wanted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -79,12 +86,12 @@ class CallService : Service() {
             )
             CallNotifications.posted(call)
             inForeground = true
-            microphone = wanted
+            microphoneFor = if (wanted) call?.session ?: 0 else 0
         } catch (e: Exception) {
             // Refused from the background. Without the microphone it is allowed.
-            if (wanted && !microphone) enterForeground(call, false)
+            if (wanted && !kept) enterForeground(call, false)
         }
-        return !withMicrophone || microphone
+        return !withMicrophone || (call != null && call.session == microphoneFor)
     }
 
     /**
@@ -103,7 +110,7 @@ class CallService : Service() {
     private fun stop() {
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         inForeground = false
-        microphone = false
+        microphoneFor = 0
         // False when another start is on its way, which then needs this service.
         if (stopSelfResult(lastStartId)) running = null
     }
