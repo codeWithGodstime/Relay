@@ -54,6 +54,12 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
         /** Telecom asked for the end. */
         var disconnected = false
 
+        /**
+         * Telecom holds the call. Known here at once, where [CallUi.held] follows only after a trip through the
+         * [CallManager].
+         */
+        var inactive = false
+
         /** Telecom stopped carrying the call. */
         var lost = false
     }
@@ -110,8 +116,14 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
                     attributes,
                     onAnswer = { answered(new) },
                     onDisconnect = { disconnected(new) },
-                    onSetActive = { if (session === new) calls.setHeld(false) },
-                    onSetInactive = { if (session === new) calls.setHeld(true) },
+                    onSetActive = {
+                        new.inactive = false
+                        if (session === new) calls.setHeld(false)
+                    },
+                    onSetInactive = {
+                        new.inactive = true
+                        if (session === new) calls.setHeld(true)
+                    },
                 ) {
                     added = true
                     val control = this
@@ -177,7 +189,7 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
                 }
             }
             // Not while held: that would take the call back from whatever it is held for.
-            if (!active && call.phase == CallPhase.Active && !call.held) {
+            if (!active && call.phase == CallPhase.Active && !call.held && !of.inactive) {
                 active = true
                 withTimeoutOrNull(RELEASE_MS) { setActive() }
             }
@@ -228,8 +240,15 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
                     audio.mode == AudioManager.MODE_IN_CALL
                 ) return@launch
                 val control = current.control ?: return@launch
+                // Cleared before asking: a hold that arrives during the wait sets it again, and then stands.
+                val wasInactive = current.inactive
+                current.inactive = false
                 val result = runCatching { withTimeoutOrNull(RELEASE_MS) { control.setActive() } }.getOrNull()
-                if (result !is CallControlResult.Success || session !== current) return@launch
+                if (result !is CallControlResult.Success) {
+                    current.inactive = current.inactive || wasInactive
+                    return@launch
+                }
+                if (session !== current || current.inactive) return@launch
             }
             calls.setHeld(false)
         }
