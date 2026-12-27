@@ -8,6 +8,7 @@ import app.relay.call.CallManager
 import app.relay.call.CallPhase
 import app.relay.call.CallService
 import app.relay.call.CallTelecom
+import app.relay.call.CallUi
 import app.relay.data.RelayRepository
 import app.relay.ui.call.CallActivity
 import kotlinx.coroutines.MainScope
@@ -21,7 +22,7 @@ class RelayApplication : Application() {
      * The repository and the call manager, made together on first use: call events that arrive with no manager are
      * lost until the socket next reconnects.
      */
-    private val shared: Pair<RelayRepository, CallManager> by lazy {
+    private val shared: Lazy<Pair<RelayRepository, CallManager>> = lazy {
         val repository = RelayRepository(this)
         repository to CallManager(this, repository).also(::watch)
     }
@@ -30,19 +31,24 @@ class RelayApplication : Application() {
      * The one repository, so there is one socket and one encryption state. A push or a call can need them with no
      * screen open, so no screen owns it.
      */
-    val repository: RelayRepository get() = shared.first
+    val repository: RelayRepository get() = shared.value.first
 
     /** The one call manager. */
-    val callManager: CallManager get() = shared.second
+    val callManager: CallManager get() = shared.value.second
 
     /** The app's activities that are on screen. */
     private val started = HashSet<Activity>()
+
+    /** The session of the last call whose screen has been up, so that it is opened once only. */
+    private var shown = 0
 
     override fun onCreate() {
         super.onCreate()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
                 started.add(activity)
+                // A call may have rung with the app off screen. Looking must not make the call manager.
+                if (shared.isInitialized()) showRinging(callManager.call.value)
             }
 
             override fun onActivityStopped(activity: Activity) {
@@ -60,25 +66,26 @@ class RelayApplication : Application() {
     /** The one place that tells Android about the current call, with a screen open or not. */
     private fun watch(calls: CallManager) {
         val telecom = CallTelecom(this, calls)
-        // The session of the last call that rang here, so that its screen is opened once only.
-        var rang = 0
         MainScope().launch {
             // Muting shows nowhere outside the call screen.
             calls.call.map { it?.copy(muted = false) }.distinctUntilChanged().collect {
                 // The notification first: Android wants to see it soon after it hears of the call.
                 CallService.show(this@RelayApplication, it)
                 telecom.update(it)
-                if (it?.phase == CallPhase.Incoming && it.session != rang) {
-                    rang = it.session
-                    // With notifications refused nothing else shows the call. The call screen follows the call by itself.
-                    if (started.isNotEmpty() && started.none { activity -> activity is CallActivity }) {
-                        startActivity(
-                            Intent(this@RelayApplication, CallActivity::class.java)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }
-                }
+                showRinging(it)
             }
+        }
+    }
+
+    /** With notifications refused nothing else shows a ringing call. The call screen follows the call by itself. */
+    private fun showRinging(call: CallUi?) {
+        if (call == null) return
+        // Also when the notification opened it.
+        if (started.any { it is CallActivity }) {
+            shown = call.session
+        } else if (call.phase == CallPhase.Incoming && call.session != shown && started.isNotEmpty()) {
+            shown = call.session
+            startActivity(Intent(this, CallActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
     }
 }
