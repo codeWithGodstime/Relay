@@ -30,6 +30,9 @@ object CallNotifications {
     /** Longer than any call can ring, so that a notification left by a process that died does not ring for ever. */
     private const val RING_LIMIT_MS = 60_000L
 
+    /** The [CallUi.session] of the last incoming call whose notification went up, and so has sounded. */
+    private var rang = 0
+
     private fun createChannels(context: Context) {
         val incoming = NotificationChannel(CHANNEL_INCOMING, "Incoming calls", NotificationManager.IMPORTANCE_HIGH)
         incoming.setSound(
@@ -61,16 +64,18 @@ object CallNotifications {
     /**
      * [call] as a notification. With no call it is a stand-in, for a service that was started for a call that is over
      * already. [foreground] says that the service shows it: Android takes the call style for an ongoing call only then.
-     * With [alert] a notification that is up already sounds again.
+     * A call that has not rung yet sounds, also when the notification of the one before is still up. With [alert] a
+     * call that has rung sounds again.
      */
     fun build(context: Context, call: CallUi?, foreground: Boolean, alert: Boolean = false): Notification {
         createChannels(context)
         val ringing = call?.phase == CallPhase.Incoming
+        val unheard = ringing && call?.session != rang
         val builder = NotificationCompat.Builder(context, if (ringing) CHANNEL_INCOMING else CHANNEL_ONGOING)
             .setSmallIcon(R.drawable.ic_call)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOnlyAlertOnce(!alert)
+            .setOnlyAlertOnce(!alert && !unheard)
             .setOngoing(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
         if (call == null) return builder.setContentTitle("Relay voice call").build()
@@ -107,6 +112,11 @@ object CallNotifications {
         return builder.build().also { if (ringing) it.flags = it.flags or Notification.FLAG_INSISTENT }
     }
 
+    /** Takes note that the notification of [call] went up. */
+    fun posted(call: CallUi?) {
+        if (call?.phase == CallPhase.Incoming) rang = call.session
+    }
+
     /**
      * Shows [call] without the service. Android drops it when the user refused notifications. Nothing to do about a
      * refusal here, so it is not passed on.
@@ -115,6 +125,7 @@ object CallNotifications {
         runCatching {
             context.getSystemService(NotificationManager::class.java)
                 .notify(ID, build(context, call, foreground, alert))
+            posted(call)
         }
     }
 

@@ -77,6 +77,7 @@ class CallService : Service() {
             ServiceCompat.startForeground(
                 this, CallNotifications.ID, CallNotifications.build(this, call, foreground = true), type,
             )
+            CallNotifications.posted(call)
             inForeground = true
             microphone = wanted
         } catch (e: Exception) {
