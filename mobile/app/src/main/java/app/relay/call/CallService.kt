@@ -47,7 +47,11 @@ class CallService : Service() {
         when {
             call == null -> stop()
             // Refused: it keeps ringing, and sounds again so that the user sees it and answers from the screen.
-            answering -> if (asWanted) calls.answer(answerFor) else CallNotifications.post(this, call, true, alert = true)
+            answering -> if (asWanted) {
+                calls.answer(answerFor)
+            } else {
+                CallNotifications.post(this, call, true, alert = true)
+            }
             !asWanted -> calls.microphoneFailed()
         }
         if (answerFor != 0 && answerFor == answerSession) answerResult?.complete(answering && asWanted)
