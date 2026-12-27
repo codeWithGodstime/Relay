@@ -18,7 +18,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from .models import PushToken
-from .push import send_call_push
+from .push import PUSH_SECONDS, push_executor, send_call_push
 from .realtime import user_group
 from .services import record_missed_call
 
@@ -99,7 +99,7 @@ async def deliver(call: Call, user_id: int, event: dict) -> None:
 async def wake_phone(user_id: int) -> None:
     """
     Sends the push that wakes this person's app for a call. Runs as its own task, so the caller never waits for
-    Firebase. The send has its own thread: the database thread is shared by everyone.
+    Firebase. The send runs on push_executor: the database thread and the default executor are shared by everyone.
     """
     global push_warned
     if not settings.FIREBASE_CREDENTIALS:
@@ -107,10 +107,14 @@ async def wake_phone(user_id: int) -> None:
             push_warned = True
             logger.warning("RELAY_FIREBASE_CREDENTIALS is not set, so calls only ring in an open app.")
         return
+    deadline = time.monotonic() + PUSH_SECONDS
     try:
         rows = PushToken.objects.filter(user_id=user_id)
         token = await database_sync_to_async(rows.values_list("token", flat=True).first)()
-        if token and not await asyncio.to_thread(send_call_push, token):
+        if not token:
+            return
+        loop = asyncio.get_running_loop()
+        if not await loop.run_in_executor(push_executor, send_call_push, token, deadline):
             # Only if it is still the same: the phone may have uploaded a new token while Firebase was answering.
             await database_sync_to_async(rows.filter(token=token).update)(token="", updated_at=timezone.now())
     except Exception as exc:

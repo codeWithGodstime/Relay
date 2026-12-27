@@ -6,6 +6,8 @@ service account are never logged.
 import functools
 import logging
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 from django.conf import settings
@@ -16,20 +18,30 @@ logger = logging.getLogger(__name__)
 
 SCOPES = ["https://www.googleapis.com/auth/firebase.messaging"]
 TIMEOUT_SECONDS = 10
+# A push is no use after this: Firebase drops it, and so is one that waited this long for a thread here.
+PUSH_SECONDS = 45
+
+# Sends run on their own threads. When Firebase hangs, the loop's default executor stays free for other work, such as
+# storing a missed call, and pushes wait here until a thread is free or they are too old.
+push_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="push")
 
 # Loaded at the first send and shared by the threads that send, so only one of them loads or refreshes it at a time.
 credentials = None
 credentials_lock = threading.Lock()
 
 
-def send_call_push(token: str) -> bool:
+def send_call_push(token: str, deadline: float) -> bool:
     """
-    Blocks, so call it on a worker thread. False means Firebase no longer knows this token. Every other failure is
-    logged and returns True, so a good token is not thrown away.
+    Blocks, so run it on push_executor. Nothing is sent after `deadline` (time.monotonic()). False means Firebase no
+    longer knows this token. Every other failure is logged and returns True, so a good token is not thrown away.
     """
     global credentials
     try:
         with credentials_lock:
+            # Checked here, after the waits for a thread and for the lock.
+            if time.monotonic() > deadline:
+                logger.warning("Dropped a call push that waited too long.")
+                return True
             if credentials is None:
                 credentials = service_account.Credentials.from_service_account_file(
                     settings.FIREBASE_CREDENTIALS, scopes=SCOPES
@@ -38,9 +50,10 @@ def send_call_push(token: str) -> bool:
                 # Without this the token request may wait 120 s.
                 credentials.refresh(functools.partial(Request(), timeout=TIMEOUT_SECONDS))
             access_token = credentials.token
+        message = {"token": token, "data": {"type": "call"}, "android": {"priority": "HIGH", "ttl": f"{PUSH_SECONDS}s"}}
         response = requests.post(
             f"https://fcm.googleapis.com/v1/projects/{credentials.project_id}/messages:send",
-            json={"message": {"token": token, "data": {"type": "call"}, "android": {"priority": "HIGH", "ttl": "45s"}}},
+            json={"message": message},
             headers={"Authorization": f"Bearer {access_token}"},
             timeout=TIMEOUT_SECONDS,
         )
