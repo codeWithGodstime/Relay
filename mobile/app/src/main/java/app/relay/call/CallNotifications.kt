@@ -1,0 +1,168 @@
+package app.relay.call
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import app.relay.R
+import app.relay.RelayApplication
+import app.relay.ui.call.CallActivity
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** The call's notification and the notification channels. There is one call at a time, so one notification. */
+object CallNotifications {
+    const val ID = 1
+
+    private const val CHANNEL_INCOMING = "calls_incoming"
+    private const val CHANNEL_ONGOING = "calls_ongoing"
+    private const val CHANNEL_MISSED = "calls_missed"
+
+    /** Longer than any call can ring, so that a notification left by a process that died does not ring for ever. */
+    private const val RING_LIMIT_MS = 60_000L
+
+    private fun createChannels(context: Context) {
+        val incoming = NotificationChannel(CHANNEL_INCOMING, "Incoming calls", NotificationManager.IMPORTANCE_HIGH)
+        incoming.setSound(
+            Settings.System.DEFAULT_RINGTONE_URI,
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+        )
+        incoming.enableVibration(true)
+        incoming.vibrationPattern = longArrayOf(0, 1000, 1000)
+        incoming.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+        val ongoing = NotificationChannel(CHANNEL_ONGOING, "Ongoing calls", NotificationManager.IMPORTANCE_LOW)
+        val missed = NotificationChannel(CHANNEL_MISSED, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT)
+        context.getSystemService(NotificationManager::class.java)
+            .createNotificationChannels(listOf(incoming, ongoing, missed))
+    }
+
+    /** Where the call stands, in words. Empty while the audio is up, where the time is shown instead. */
+    fun status(call: CallUi): String = when (call.phase) {
+        CallPhase.Dialing -> "Calling..."
+        CallPhase.RingingOut -> "Ringing..."
+        CallPhase.Incoming -> "Relay voice call"
+        CallPhase.Connecting -> "Connecting..."
+        CallPhase.Active -> ""
+        CallPhase.Reconnecting -> "Reconnecting..."
+        CallPhase.Ended -> call.message ?: "Call ended"
+    }
+
+    /**
+     * [call] as a notification. With no call it is a stand-in, for a service that was started for a call that is over
+     * already. [foreground] says that the service shows it: Android takes the call style for an ongoing call only then.
+     * With [alert] a notification that is up already sounds again.
+     */
+    fun build(context: Context, call: CallUi?, foreground: Boolean, alert: Boolean = false): Notification {
+        createChannels(context)
+        val ringing = call?.phase == CallPhase.Incoming
+        val builder = NotificationCompat.Builder(context, if (ringing) CHANNEL_INCOMING else CHANNEL_ONGOING)
+            .setSmallIcon(R.drawable.ic_call)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOnlyAlertOnce(!alert)
+            .setOngoing(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        if (call == null) return builder.setContentTitle("Relay voice call").build()
+
+        val name = call.name.ifBlank { "Relay" }
+        val open = activity(context, null)
+        builder.setContentTitle(name).setContentText(status(call).ifEmpty { null }).setContentIntent(open)
+        if (call.phase == CallPhase.Ended) return builder.build()
+
+        val connectedAt = call.connectedAtMs
+        if (call.phase == CallPhase.Active && connectedAt != null) {
+            // The chronometer counts from a time of day, and the call's time is on the clock since the phone started.
+            builder.setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - connectedAt))
+                .setUsesChronometer(true).setShowWhen(true)
+        } else {
+            builder.setShowWhen(false)
+        }
+        val person = Person.Builder().setName(name).setImportant(true).build()
+        if (ringing) {
+            builder.setStyle(
+                NotificationCompat.CallStyle.forIncomingCall(
+                    person, action(context, CallActionReceiver.DECLINE), activity(context, CallActivity.ANSWER),
+                )
+            )
+            builder.setFullScreenIntent(open, true).setPriority(NotificationCompat.PRIORITY_MAX)
+                .setTimeoutAfter(RING_LIMIT_MS)
+        } else if (foreground) {
+            builder.setStyle(
+                NotificationCompat.CallStyle.forOngoingCall(person, action(context, CallActionReceiver.END))
+            )
+        } else {
+            builder.addAction(R.drawable.ic_call, "End", action(context, CallActionReceiver.END))
+        }
+        return builder.build().also { if (ringing) it.flags = it.flags or Notification.FLAG_INSISTENT }
+    }
+
+    /**
+     * Shows [call] without the service. Android drops it when the user refused notifications. Nothing to do about a
+     * refusal here, so it is not passed on.
+     */
+    fun post(context: Context, call: CallUi, foreground: Boolean, alert: Boolean = false) {
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                .notify(ID, build(context, call, foreground, alert))
+        }
+    }
+
+    /** Does nothing to a notification that the service holds. */
+    fun cancel(context: Context) {
+        context.getSystemService(NotificationManager::class.java).cancel(ID)
+    }
+
+    /** Opens the call screen, and with [CallActivity.ANSWER] answers from there. */
+    private fun activity(context: Context, action: String?): PendingIntent = PendingIntent.getActivity(
+        context,
+        if (action == null) 0 else 1,
+        Intent(context, CallActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun action(context: Context, action: String): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        0,
+        Intent(context, CallActionReceiver::class.java).setAction(action),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+}
+
+/**
+ * Decline and End in the notification. A receiver, since it can be reached from the background on every Android version,
+ * where starting a service cannot. Not exported.
+ */
+class CallActionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val calls = (context.applicationContext as RelayApplication).callManager
+        // Left over from a process that has gone.
+        if (calls.call.value == null) return CallNotifications.cancel(context)
+        when (intent.action) {
+            DECLINE -> calls.decline()
+            END -> calls.hangUp()
+            else -> return
+        }
+        // With no service running, keeps the process awake long enough to send the word to the other phone.
+        val pending = goAsync()
+        MainScope().launch {
+            delay(SEND_MS)
+            pending.finish()
+        }
+    }
+
+    companion object {
+        const val DECLINE = "app.relay.call.DECLINE"
+        const val END = "app.relay.call.END"
+        private const val SEND_MS = 3_000L
+    }
+}

@@ -132,6 +132,8 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.activity.compose)
+    // NotificationCompat's call style.
+    implementation(libs.androidx.core.ktx)
     // WebSocket client for real-time events. java.net.http is not available below API 33.
     implementation(libs.okhttp)
     // Voice calls. Its 64-bit native libraries are 16 KB aligned.

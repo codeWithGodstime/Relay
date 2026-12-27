@@ -10,6 +10,10 @@
     <!-- Voice calls. The microphone is asked for on the first call. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- The notifications of a call: ringing over the lock screen, with the ringtone and vibration. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
 
     <application
         android:name=".RelayApplication"
@@ -26,6 +30,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Shown over the lock screen, in a task of its own, so it never leads to the chats. -->
+        <activity
+            android:name=".ui.call.CallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="app.relay.call" />
+        <receiver
+            android:name=".call.CallActionReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>
