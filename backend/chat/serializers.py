@@ -10,7 +10,7 @@ from .keys import (
     SIGNATURE_LEN,
     decode_b64,
 )
-from .models import Contact, Conversation, Device, Message, OneTimePreKey, SignalIdentity
+from .models import Contact, Conversation, Device, Message, OneTimePreKey, PushToken, SignalIdentity
 from .otp import phone_from_token
 from .phone import normalize_ng_phone
 
@@ -181,6 +181,12 @@ class DeliveryAckSerializer(serializers.Serializer):
     """Ids of deliveries this phone has stored."""
 
     ids = serializers.ListField(child=serializers.IntegerField(), max_length=500, allow_empty=False)
+
+
+class PushTokenSerializer(serializers.Serializer):
+    """Input for `push-token/`: this phone's push token. Blank when the phone has none right now."""
+
+    token = serializers.CharField(max_length=512, allow_blank=True)
 
 
 class ReactionWriteSerializer(serializers.Serializer):

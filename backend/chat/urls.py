@@ -8,6 +8,7 @@ urlpatterns = [
     path("register/", views.RegisterView.as_view(), name="register"),
     path("me/", views.MeView.as_view(), name="me"),
     path("devices/", views.DeviceListView.as_view(), name="devices"),
+    path("push-token/", views.PushTokenView.as_view(), name="push-token"),
     path("contacts/", views.ContactListCreateView.as_view(), name="contacts"),
     path("contacts/sync/", views.ContactSyncView.as_view(), name="contacts-sync"),
     path("keys/identity/", views.SignalIdentityView.as_view(), name="keys-identity"),
