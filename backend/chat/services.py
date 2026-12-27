@@ -87,6 +87,31 @@ def store_message(user, conversation: Conversation, ciphertext: str, reply_to_id
     return message
 
 
+def record_missed_call(caller, conversation: Conversation, callee_id: int) -> None:
+    """
+    Stores a missed call as an event for the callee only, with no ciphertext. It runs on a worker thread after the
+    call rang out, so the rows are read again here: if the conversation, caller or callee was deleted meanwhile,
+    nothing is stored.
+    """
+    with transaction.atomic():
+        live = (
+            Conversation.objects.filter(pk=conversation.pk, participants=caller.pk)
+            .filter(participants=callee_id)
+            .first()
+        )
+        if live is None:
+            return
+        message = Message.objects.create(conversation=live, sender_id=caller.pk, ciphertext="", kind="missed_call")
+        MessageDelivery.objects.create(message=message, recipient_id=callee_id)
+        first = not live.has_messages
+        if first:
+            live.has_messages = True
+            live.save(update_fields=["has_messages"])
+    notify_message(message)
+    if first and not live.is_group:
+        introduce(live)
+
+
 def send_message(user, conversation: Conversation, ciphertext, reply_to_id, client_id=None, identity_key=None) -> dict:
     """
     Stores a message and returns it as the API shape. A phone that lost the answer may send again with the
