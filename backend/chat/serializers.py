@@ -101,6 +101,7 @@ class RegisterSerializer(serializers.Serializer):
             user.save()
             SignalIdentity.objects.filter(user=user).delete()
             OneTimePreKey.objects.filter(user=user).delete()
+            PushToken.objects.filter(user=user).delete()  # the old phone must not be woken for calls
         if validated.get("device_model"):
             Device.objects.create(user=user, model=validated["device_model"])
         return user
