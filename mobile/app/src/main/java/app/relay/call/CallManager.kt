@@ -108,6 +108,9 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         /** The server has the offer. Only for an outgoing call. */
         var reached = false
         var redialled = false
+
+        /** The other person's offer that was left alone because this phone's own call to them wins. */
+        var ignoredOffer: CallEvent? = null
         var ringUntil = 0L
         var connectingSince = 0L
         var connectedAt: Long? = null
@@ -556,16 +559,17 @@ class CallManager(context: Context, private val repo: RelayRepository) {
             if (repo.myPhone < event.fromPhone) {
                 // Ours. The other phone drops this one, so it is not even read.
                 finished.add(event.callId)
+                live.ignoredOffer = event
                 return
             }
             val offer = repo.openCall(event)
-            if (offer == null) turnAway(event, unreadable = true) else join(live, event, offer)
+            if (offer == null) turnAway(event, "unreadable") else join(live, event, offer)
             return
         }
         // Read even when it is turned away, so that the session stays in step.
         val offer = repo.openCall(event)
         if (offer == null || live != null) {
-            turnAway(event, unreadable = offer == null)
+            turnAway(event, if (offer == null) "unreadable" else "busy")
             return
         }
         val call = incoming(event, offer, event.fromName)
@@ -584,13 +588,16 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         return call
     }
 
-    /** Says no to an offer without ringing. It has no part in the current call. */
-    private fun turnAway(event: CallEvent, unreadable: Boolean) {
+    /**
+     * Says no to an offer without ringing. It has no part in the current call. The reason is [otherwise], unless the
+     * caller is blocked.
+     */
+    private fun turnAway(event: CallEvent, otherwise: String) {
         finished.add(event.callId)
         background.launch {
             // "blocked" comes first: it leaves a missed call, and reading the offer again would not help.
             val blocked = runCatching { repo.callBlocked(event.fromPhone) }.getOrDefault(false)
-            val reason = if (blocked) "blocked" else if (unreadable) "unreadable" else "busy"
+            val reason = if (blocked) "blocked" else otherwise
             val sender = CallSender(
                 background, repo, event.conversationId, event.callId, event.fromPhone, outgoing = false,
             ) { _, _ -> }
@@ -722,6 +729,9 @@ class CallManager(context: Context, private val repo: RelayRepository) {
             }
             else -> sendEnd(call.sender, reason)
         }
+        // The other phone called at the same time and was to drop that call on getting this one's offer. With no offer
+        // it would ring for nothing.
+        if (!call.sender.offerMayBeOut) call.ignoredOffer?.let { turnAway(it, "ended") }
         writeLine(call)
         if (message == null || !call.visible) {
             clear()
