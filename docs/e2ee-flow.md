@@ -291,7 +291,7 @@ answer or the addresses, and not the audio.
 
 - **TURN server (coturn on the droplet, also the STUN server).** It sees both phones' IP addresses and ports and the
   traffic of each relayed call. A saved contact's direct call still asks it for addresses over
-  STUN, so it sees those too. Its logins carry only an expiry time and a keyed hash that changes with it, never a phone number or account id. Without the TURN secret, which the backend and coturn hold, the hash cannot be linked to an account.
+  STUN, so it sees those too. Its logins carry only an expiry time and a keyed hash of the account id and that expiry, never a phone number or the id itself. Without the TURN secret, which the backend and coturn hold, the hash cannot be linked to an account.
   Relayed audio is DTLS-SRTP encrypted, so it cannot hear the call.
 - **Google (Firebase).** It sees that a push went to one phone's token, and when. The push holds only
   `{"type": "call"}`, so it does not see the caller, the number or the call id. The phone side of this is not built yet.

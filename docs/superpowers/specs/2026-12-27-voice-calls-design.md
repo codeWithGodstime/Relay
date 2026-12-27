@@ -132,7 +132,7 @@ UUID from the caller's phone.
   priority, 45 second lifetime. A token Firebase reports as unregistered is blanked.
 - Every offer sends a push, even when a socket looks open, because Android can freeze a background app without closing it.
   The phone ignores a push for a call it already shows.
-- **`GET /api/calls/ice/`**: TURN addresses with a temporary login (HMAC of an expiry time and a random id, valid 12 hours).
+- **`GET /api/calls/ice/`**: TURN addresses with a temporary login (HMAC of an expiry time and an account id, valid 12 to 18 hours; the expiry is rounded up to the next six-hour boundary).
 - Settings: `RELAY_TURN_HOST`, `RELAY_TURN_SECRET`, `RELAY_FIREBASE_CREDENTIALS` (path to the service account file). When Firebase
   is not set, calls still ring in an open app and the server logs a warning. New Python dependency: `google-auth`, with `requests`.
 

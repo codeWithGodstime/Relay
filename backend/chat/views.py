@@ -204,7 +204,7 @@ class PushTokenView(generics.GenericAPIView):
 
 class IceServersView(generics.GenericAPIView):
     """
-    GET returns the TURN and STUN addresses with a temporary login, valid 12 to 13 hours. An empty list means TURN is not
+    GET returns the TURN and STUN addresses with a temporary login, valid 12 to 18 hours. An empty list means TURN is not
     set up on this server. Never cached.
     """
 

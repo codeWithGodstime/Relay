@@ -44,7 +44,7 @@ Backend (run from `backend/`, Windows venv at `.venv`):
 - `chat/phone.py`: the only place phone numbers are normalized to `+234` form.
 - `chat/presence.py`: who is online (in memory, so one server process) and last seen (`Profile.last_seen_at`).
 - `chat/calls.py`: calls in progress and their unacked events, in memory like `presence.py`, so one server process. Call setup is never written to the database; only missed calls are stored.
-- `chat/turn.py`: temporary TURN logins for `GET /api/calls/ice/`, valid 12 to 13 hours, made with `RELAY_TURN_SECRET`. One account gets the same username for an hour, for coturn's `user-quota`.
+- `chat/turn.py`: temporary TURN logins for `GET /api/calls/ice/`, valid 12 to 18 hours, made with `RELAY_TURN_SECRET`. One account gets the same username for six hours, and at most three are valid at once, for coturn's `user-quota`.
 - `chat/push.py`: the one Firebase request that wakes a phone for a call. Its content is only `{"type": "call"}`. Tokens and responses are never logged.
 - Settings `RELAY_TURN_HOST` and `RELAY_TURN_SECRET` (set both or neither, see `docs/turn-setup.md`) and `RELAY_FIREBASE_CREDENTIALS` (path to the Firebase service account file, kept outside the repo; unset means no pushes).
 - Contact sync takes SHA-256 hashes of +234 numbers, never the numbers. `hash_phone` (`chat/phone.py`) and `hashPhone` (`PhoneNumber.kt`) must stay the same. Names saved on the phone are never sent; the app shows them over the account's own name.

@@ -120,7 +120,7 @@ Run the server commands on the droplet with `sudo`. Never paste the secret into 
 
 10. Test the server.
 
-    a. Get a login. Sign in as a test account, using its phone number. `curl` asks for the password. The answer holds the `username` and `credential`, which last 12 to 13 hours. This example uses the local backend.
+    a. Get a login. Sign in as a test account, using its phone number. `curl` asks for the password. The answer holds the `username` and `credential`, which last 12 to 18 hours. This example uses the local backend.
 
     ```sh
     curl -s -u REPLACE_ME_PHONE http://127.0.0.1:8000/api/calls/ice/
