@@ -202,6 +202,12 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         if (call.outgoing) finish(call, "Couldn't start the call.", "ended") else finish(call, CALL_ENDED, "busy")
     }
 
+    /** The microphone cannot be used, so the call would be silent: ends it. */
+    fun microphoneFailed() = post {
+        val call = liveCall() ?: return@post
+        finish(call, NO_MICROPHONE, "ended")
+    }
+
     fun toggleMute() = post {
         val call = liveCall() ?: return@post
         call.muted = !call.muted
@@ -336,6 +342,10 @@ class CallManager(context: Context, private val repo: RelayRepository) {
                 if (call.connectedAt != null) connectionLost(call)
                 restart(call)
             }
+        }
+
+        override fun onMicrophoneFailed() = post {
+            if (isLive(call)) finish(call, NO_MICROPHONE, "ended")
         }
     }
 
@@ -774,5 +784,6 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         const val NO_ANSWER = "No answer"
         const val FAILED = "Couldn't connect. Try again."
         const val CANT_REACH = "Can't reach Relay. Check your connection."
+        const val NO_MICROPHONE = "Couldn't use the microphone. Try again."
     }
 }

@@ -52,6 +52,9 @@ class CallPeer(
         fun onConnected()
         fun onDisconnected()
         fun onFailed()
+
+        /** The microphone did not start or stopped working, so the other side hears nothing. Told once. */
+        fun onMicrophoneFailed()
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -65,6 +68,7 @@ class CallPeer(
     private var muted = false
     private var held = false
     private var remoteSet = false
+    private var microphoneFailed = false
 
     /** The other phone's addresses that came before its offer or answer. */
     private val early = mutableListOf<IceCandidate>()
@@ -129,6 +133,7 @@ class CallPeer(
         source = factory.createAudioSource(MediaConstraints())
         track = factory.createAudioTrack("audio", source)
         peer.addTrack(track, listOf("call"))
+        inUse = this
     }
 
     /** Makes an offer and sets it as this side's description. [iceRestart] is for after a network change. */
@@ -185,11 +190,18 @@ class CallPeer(
         checkMainThread()
         if (closed) return
         closed = true
+        if (inUse === this) inUse = null
         main.removeCallbacks(flush)
         pending?.completeExceptionally(CancellationException(CLOSED))
         peer.dispose()
         track.dispose()
         source.dispose()
+    }
+
+    private fun reportMicrophone() {
+        if (closed || microphoneFailed) return
+        microphoneFailed = true
+        listener.onMicrophoneFailed()
     }
 
     private fun applyAudio() {
@@ -285,6 +297,27 @@ class CallPeer(
         /** One per process. Only touched on the main thread. */
         var shared: PeerConnectionFactory? = null
 
+        /** The peer that the one audio module records for, so that its errors reach it. Only on the main thread. */
+        var inUse: CallPeer? = null
+
+        /** The audio module reports on its own threads. Its error text is not passed on. */
+        private val recordErrors = object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+            private val main = Handler(Looper.getMainLooper())
+
+            override fun onWebRtcAudioRecordInitError(error: String?) = report()
+
+            override fun onWebRtcAudioRecordStartError(
+                code: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                error: String?,
+            ) = report()
+
+            override fun onWebRtcAudioRecordError(error: String?) = report()
+
+            private fun report() {
+                main.post { inUse?.reportMicrophone() }
+            }
+        }
+
         fun factory(context: Context): PeerConnectionFactory = shared ?: run {
             val app = context.applicationContext
             // At LS_NONE an injected logger is given nothing, which silences WebRTC's Java side. It does NOT silence
@@ -300,6 +333,7 @@ class CallPeer(
                 .setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
                 .setUseHardwareAcousticEchoCanceler(JavaAudioDeviceModule.isBuiltInAcousticEchoCancelerSupported())
                 .setUseHardwareNoiseSuppressor(JavaAudioDeviceModule.isBuiltInNoiseSuppressorSupported())
+                .setAudioRecordErrorCallback(recordErrors)
                 .createAudioDeviceModule()
             val factory = PeerConnectionFactory.builder().setAudioDeviceModule(audio).createPeerConnectionFactory()
             // The factory holds its own reference.
