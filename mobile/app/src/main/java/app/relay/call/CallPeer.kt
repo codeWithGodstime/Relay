@@ -346,11 +346,17 @@ class CallPeer(
 /**
  * [sdp] with Opus set to a constant bitrate: no silence suppression, so packets keep coming at one size and do not
  * give away the rhythm of the speech, with error correction on, at about 24 kbps.
+ *
+ * The header extensions for audio levels are left out: encryption does not cover them, so every packet would show how
+ * loud the speech in it is.
  */
 fun withCallAudio(sdp: String): String {
+    val levels = listOf(":rtp-hdrext:ssrc-audio-level", ":rtp-hdrext:csrc-audio-level")
     val ours = listOf("cbr=1", "usedtx=0", "useinbandfec=1", "maxaveragebitrate=24000")
     val end = if ("\r\n" in sdp) "\r\n" else "\n"
-    val lines = sdp.split(end).toMutableList()
+    val lines = sdp.split(end)
+        .filterNot { it.startsWith("a=extmap:") && levels.any { level -> level in it } }
+        .toMutableList()
     val opus = Regex("a=rtpmap:(\\d+) opus/48000.*", RegexOption.IGNORE_CASE)
     for ((rtpmap, type) in lines.mapNotNull { line -> opus.matchEntire(line)?.let { line to it.groupValues[1] } }) {
         val prefix = "a=fmtp:$type "
