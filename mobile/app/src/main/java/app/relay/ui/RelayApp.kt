@@ -825,7 +825,7 @@ private fun ConversationHost(
     if (microphoneRefused) {
         AlertDialog(
             onDismissRequest = { microphoneRefused = false },
-            text = { Text("Relay needs the microphone to make a call. You can allow it in the app's settings.") },
+            text = { Text("Relay needs the microphone for calls. Allow it in settings.") },
             confirmButton = {
                 TextButton(
                     onClick = {
