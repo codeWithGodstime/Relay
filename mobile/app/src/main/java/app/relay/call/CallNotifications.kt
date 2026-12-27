@@ -11,6 +11,8 @@ import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
@@ -36,6 +38,9 @@ object CallNotifications {
     /** Longer than any call can ring, so that a notification left by a process that died does not ring for ever. */
     private const val RING_LIMIT_MS = 60_000L
 
+    /** How often it is looked whether Android rings for a call, and how long it is given to start. */
+    private const val RING_CHECK_MS = 1_500L
+
     /** The [CallUi.session] of the last incoming call whose notification went up, and so has sounded. */
     private var rang = 0
 
@@ -45,7 +50,9 @@ object CallNotifications {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
     }
 
-    /** Whether [ringFromApp] is ringing now, and what plays its ringtone. */
+    /** The repeated look of [ringFromApp], whether the app is ringing now, and what plays its ringtone. */
+    private val main = Handler(Looper.getMainLooper())
+    private var ringCheck: Runnable? = null
     private var appRinging = false
     private var ringtone: MediaPlayer? = null
 
@@ -63,32 +70,55 @@ object CallNotifications {
     }
 
     /**
-     * Rings from the app while [waiting], which is while a call rings with Relay on screen, when Android shows no
-     * notification to ring with: notifications are refused, or incoming calls are blocked. Never otherwise, so it
-     * does not play over the notification's sound, and a channel that the user made silent stays silent. Silent,
-     * vibrate and Do Not Disturb count as they do for a ringtone. Under Do Not Disturb it stays quiet for every
-     * caller, since the app cannot tell whom that lets through.
+     * While [waiting], which is while a call rings with Relay on screen, rings from the app if Android does not ring
+     * for it: incoming calls are blocked, or notifications are refused and the call's is not shown. Android 13 and
+     * later can show a call's notification despite the refusal, so it is looked for, again and again, since it can
+     * come late. A channel that the user made silent stays silent.
      */
     fun ringFromApp(context: Context, waiting: Boolean) {
+        if (!waiting) {
+            ringCheck?.let(main::removeCallbacks)
+            ringCheck = null
+            ring(context, false)
+            return
+        }
+        if (ringCheck != null) return
         val notifications = context.getSystemService(NotificationManager::class.java)
-        val wanted = waiting && (
-            !notifications.areNotificationsEnabled() ||
-                notifications.getNotificationChannel(CHANNEL_INCOMING)?.importance ==
-                NotificationManager.IMPORTANCE_NONE
-            )
-        if (wanted == appRinging) return
-        appRinging = wanted
+        val check = object : Runnable {
+            override fun run() {
+                val channel = notifications.getNotificationChannel(CHANNEL_INCOMING)
+                val heard = channel?.importance != NotificationManager.IMPORTANCE_NONE && (
+                    notifications.areNotificationsEnabled() ||
+                        notifications.activeNotifications.any {
+                            it.id == ID && it.notification.channelId == CHANNEL_INCOMING
+                        }
+                    )
+                ring(context, !heard)
+                main.postDelayed(this, RING_CHECK_MS)
+            }
+        }
+        ringCheck = check
+        // Not at once: the notification has to have had the time to go up.
+        main.postDelayed(check, RING_CHECK_MS)
+    }
+
+    /**
+     * Starts or stops the app's own ringing. Silent, vibrate and Do Not Disturb count as they do for a ringtone. Under
+     * Do Not Disturb it stays quiet for every caller, since the app cannot tell whom that lets through.
+     */
+    private fun ring(context: Context, on: Boolean) {
+        if (on == appRinging) return
+        appRinging = on
         val vibrator = context.getSystemService(Vibrator::class.java)
-        if (!wanted) {
+        if (!on) {
             ringtone?.release()
             ringtone = null
             vibrator.cancel()
             return
         }
         val mode = context.getSystemService(AudioManager::class.java).ringerMode
-        if (mode == AudioManager.RINGER_MODE_SILENT ||
-            notifications.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL
-        ) return
+        val filter = context.getSystemService(NotificationManager::class.java).currentInterruptionFilter
+        if (mode == AudioManager.RINGER_MODE_SILENT || filter > NotificationManager.INTERRUPTION_FILTER_ALL) return
         val vibration = VibrationEffect.createWaveform(ringPattern, 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             vibrator.vibrate(vibration, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_RINGTONE))
