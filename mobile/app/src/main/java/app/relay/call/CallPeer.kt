@@ -36,6 +36,8 @@ import org.webrtc.audio.JavaAudioDeviceModule
  * After [close] the listener is never called, the plain functions do nothing, and the suspend functions, the waiting
  * ones included, throw [CancellationException].
  *
+ * Every description, this phone's and the other one's, goes through [withCallAudio].
+ *
  * With [relayOnly] only relay (TURN) addresses are gathered, reported or written into an offer or answer.
  */
 class CallPeer(
@@ -234,13 +236,14 @@ class CallPeer(
 
     private suspend fun setLocal(made: SessionDescription?): String {
         checkNotNull(made)
-        val sdp = if (relayOnly) relayDescription(made.description) else made.description
+        var sdp = withCallAudio(made.description)
+        if (relayOnly) sdp = relayDescription(sdp)
         await { peer.setLocalDescription(it, SessionDescription(made.type, sdp)) }
         return sdp
     }
 
     private suspend fun setRemote(type: SessionDescription.Type, sdp: String) {
-        await { peer.setRemoteDescription(it, SessionDescription(type, sdp)) }
+        await { peer.setRemoteDescription(it, SessionDescription(type, withCallAudio(sdp))) }
         remoteSet = true
         early.forEach { peer.addIceCandidate(it) }
         early.clear()
@@ -302,4 +305,26 @@ class CallPeer(
             factory.also { shared = it }
         }
     }
+}
+
+/**
+ * [sdp] with Opus set to a constant bitrate: no silence suppression, so packets keep coming at one size and do not
+ * give away the rhythm of the speech, with error correction on, at about 24 kbps.
+ */
+fun withCallAudio(sdp: String): String {
+    val ours = listOf("cbr=1", "usedtx=0", "useinbandfec=1", "maxaveragebitrate=24000")
+    val end = if ("\r\n" in sdp) "\r\n" else "\n"
+    val lines = sdp.split(end).toMutableList()
+    val opus = Regex("a=rtpmap:(\\d+) opus/48000.*", RegexOption.IGNORE_CASE)
+    for ((rtpmap, type) in lines.mapNotNull { line -> opus.matchEntire(line)?.let { line to it.groupValues[1] } }) {
+        val prefix = "a=fmtp:$type "
+        val at = lines.indexOfFirst { it.startsWith(prefix) }
+        // Keyed by name, so that ours take the place of values already there.
+        val given = if (at < 0) emptyList() else lines[at].removePrefix(prefix).split(';')
+        val parameters = (given + ours).filter { it.isNotBlank() }
+            .associateBy { it.substringBefore('=').trim().lowercase() }
+        val fmtp = prefix + parameters.values.joinToString(";") { it.trim() }
+        if (at < 0) lines.add(lines.indexOf(rtpmap) + 1, fmtp) else lines[at] = fmtp
+    }
+    return lines.joinToString(end)
 }
