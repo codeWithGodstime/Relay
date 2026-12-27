@@ -38,6 +38,17 @@ class Profile(models.Model):
         return str(self.user)
 
 
+class PushToken(models.Model):
+    """
+    The Firebase token of the phone signed in to this account, used to wake it for a call. The row itself means
+    this app supports calls. A blank token means it does, but the phone has no push token right now.
+    """
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="push_token")
+    token = models.CharField(max_length=512, blank=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
 class Device(models.Model):
     """
     A phone model an account has used. Stored per account, one row per model name,
