@@ -50,10 +50,13 @@ object CallNotifications {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
     }
 
-    /** The repeated look of [ringFromApp], whether the app is ringing now, and what plays its ringtone. */
+    /** How the app itself rings. */
+    private enum class Ring { None, Vibration, Sound }
+
+    /** The repeated look of [ringFromApp], how the app is ringing now, and what plays its ringtone. */
     private val main = Handler(Looper.getMainLooper())
     private var ringCheck: Runnable? = null
-    private var appRinging = false
+    private var appRinging = Ring.None
     private var ringtone: MediaPlayer? = null
 
     private fun createChannels(context: Context) {
@@ -103,22 +106,26 @@ object CallNotifications {
     }
 
     /**
-     * Starts or stops the app's own ringing. Silent, vibrate and Do Not Disturb count as they do for a ringtone. Under
-     * Do Not Disturb it stays quiet for every caller, since the app cannot tell whom that lets through.
+     * Starts or stops the app's own ringing. Silent, vibrate and Do Not Disturb count as they do for a ringtone, also
+     * when they change while it rings, since it is asked again and again. Under Do Not Disturb it stays quiet for every
+     * caller, since the app cannot tell whom that lets through.
      */
     private fun ring(context: Context, on: Boolean) {
-        if (on == appRinging) return
-        appRinging = on
-        val vibrator = context.getSystemService(Vibrator::class.java)
-        if (!on) {
-            ringtone?.release()
-            ringtone = null
-            vibrator.cancel()
-            return
-        }
         val mode = context.getSystemService(AudioManager::class.java).ringerMode
         val filter = context.getSystemService(NotificationManager::class.java).currentInterruptionFilter
-        if (mode == AudioManager.RINGER_MODE_SILENT || filter > NotificationManager.INTERRUPTION_FILTER_ALL) return
+        val wanted = when {
+            !on || mode == AudioManager.RINGER_MODE_SILENT -> Ring.None
+            filter > NotificationManager.INTERRUPTION_FILTER_ALL -> Ring.None
+            mode == AudioManager.RINGER_MODE_VIBRATE -> Ring.Vibration
+            else -> Ring.Sound
+        }
+        if (wanted == appRinging) return
+        appRinging = wanted
+        val vibrator = context.getSystemService(Vibrator::class.java)
+        ringtone?.release()
+        ringtone = null
+        vibrator.cancel()
+        if (wanted == Ring.None) return
         val vibration = VibrationEffect.createWaveform(ringPattern, 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             vibrator.vibrate(vibration, VibrationAttributes.createForUsage(VibrationAttributes.USAGE_RINGTONE))
@@ -126,7 +133,7 @@ object CallNotifications {
             @Suppress("DEPRECATION")
             vibrator.vibrate(vibration, ringAttributes)
         }
-        if (mode != AudioManager.RINGER_MODE_NORMAL) return
+        if (wanted != Ring.Sound) return
         val player = MediaPlayer()
         // With no ringtone set, or one that cannot be read, the vibration is left.
         runCatching {
