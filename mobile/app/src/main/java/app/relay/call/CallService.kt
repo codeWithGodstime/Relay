@@ -39,16 +39,18 @@ class CallService : Service() {
         lastStartId = startId
         running = this
         val call = calls.call.value
-        val answering = intent?.action == ANSWER && call?.phase == CallPhase.Incoming
+        // The call that the answer is for may have ended, and another one may ring by now: that one is left alone.
+        val answerFor = if (intent?.action == ANSWER) intent.getIntExtra(SESSION, 0) else 0
+        val answering = call?.phase == CallPhase.Incoming && call.session == answerFor
         // Android ends the app unless every start goes to the foreground, so also when the call is over by now.
         val asWanted = enterForeground(call, answering || needsMicrophone(call))
         when {
             call == null -> stop()
             // Refused: it keeps ringing, and sounds again so that the user sees it and answers from the screen.
-            answering -> if (asWanted) calls.answer() else CallNotifications.post(this, call, true, alert = true)
+            answering -> if (asWanted) calls.answer(answerFor) else CallNotifications.post(this, call, true, alert = true)
             !asWanted -> calls.microphoneFailed()
         }
-        if (intent?.action == ANSWER) answerResult?.complete(answering && asWanted)
+        if (answerFor != 0 && answerFor == answerSession) answerResult?.complete(answering && asWanted)
         return START_NOT_STICKY
     }
 
@@ -117,20 +119,24 @@ class CallService : Service() {
 
     companion object {
         private const val ANSWER = "app.relay.call.ANSWER"
+
+        /** In an [ANSWER] intent, the [CallUi.session] of the call to answer. */
+        private const val SESSION = "session"
         private var running: CallService? = null
 
-        /** Whether the answer that is on its way went ahead. */
+        /** Whether the answer that is on its way went ahead, and the [CallUi.session] it is for. */
         private var answerResult: CompletableDeferred<Boolean>? = null
+        private var answerSession = 0
 
         /** Outgoing calls are made from the screen, so theirs is on from the start. */
         private fun needsMicrophone(call: CallUi?): Boolean =
             call != null && call.phase != CallPhase.Ended && (call.outgoing || call.phase != CallPhase.Incoming)
 
         /** False when Android refuses: the app is in the background and the user did nothing to allow it. */
-        fun start(context: Context): Boolean = start(context, null)
+        fun start(context: Context): Boolean = start(context, Intent(context, CallService::class.java))
 
-        private fun start(context: Context, action: String?): Boolean = try {
-            context.startForegroundService(Intent(context, CallService::class.java).setAction(action))
+        private fun start(context: Context, intent: Intent): Boolean = try {
+            context.startForegroundService(intent)
             true
         } catch (e: IllegalStateException) {
             // ForegroundServiceStartNotAllowedException, from Android 12.
@@ -167,16 +173,17 @@ class CallService : Service() {
          * The result is true when the call was answered. It comes once the service has started.
          */
         fun answer(context: Context): Deferred<Boolean> {
+            val call = (context.applicationContext as RelayApplication).callManager.call.value
+            if (call == null || call.phase != CallPhase.Incoming) return CompletableDeferred(false)
+            // An answer on its way for an earlier call did not happen.
+            if (answerSession != call.session) answerResult?.complete(false)
             val result = answerResult?.takeUnless { it.isCompleted } ?: CompletableDeferred()
             answerResult = result
-            val call = (context.applicationContext as RelayApplication).callManager.call.value
-            if (call == null || call.phase != CallPhase.Incoming) {
-                result.complete(false)
-                return result
-            }
+            answerSession = call.session
             val granted =
                 context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            if (!granted || !start(context, ANSWER)) {
+            val intent = Intent(context, CallService::class.java).setAction(ANSWER).putExtra(SESSION, call.session)
+            if (!granted || !start(context, intent)) {
                 CallNotifications.post(context, call, running != null, alert = true)
                 result.complete(false)
             }

@@ -208,10 +208,14 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         }
     }
 
-    /** Answers the ringing call. The microphone permission must be granted already. */
-    fun answer() = post {
+    /**
+     * Answers the ringing call, with [session] only if it is still the one with that [CallUi.session]. The microphone
+     * permission must be granted already.
+     */
+    fun answer(session: Int? = null) = post {
         val call = liveCall()
-        if (call != null && call.visible && call.phase == CallPhase.Incoming) {
+        val meant = call != null && (session == null || call.session == session)
+        if (call != null && meant && call.visible && call.phase == CallPhase.Incoming) {
             call.answered = true
             call.phase = CallPhase.Connecting
             cancel(call, "ring")
