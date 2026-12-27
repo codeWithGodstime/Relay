@@ -1,0 +1,163 @@
+package app.relay.call
+
+import android.Manifest
+import android.app.ActivityManager
+import android.app.ActivityManager.RunningAppProcessInfo
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.ServiceCompat
+import app.relay.RelayApplication
+
+/**
+ * Keeps the process alive for the current call, and from the answer on, the microphone allowed. It does not hold the
+ * socket: [CallManager] does that for as long as there is a call.
+ *
+ * Android allows the microphone type only when the user just acted (dialled, or tapped Answer). So the type is
+ * "phoneCall" while a call rings, and "microphone" is added when the call is answered or was made here. A call is not
+ * answered, and does not go on, without it: it would connect with no sound.
+ *
+ * Everything here, the companion's functions too, runs on the main thread.
+ */
+class CallService : Service() {
+    private val calls get() = (application as RelayApplication).callManager
+    private var inForeground = false
+    private var microphone = false
+    private var lastStartId = 0
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        lastStartId = startId
+        running = this
+        val call = calls.call.value
+        val answering = intent?.action == ANSWER && call?.phase == CallPhase.Incoming
+        // Android ends the app unless every start goes to the foreground, so also when the call is over by now.
+        val asWanted = enterForeground(call, answering || needsMicrophone(call))
+        when {
+            call == null -> stop()
+            // Refused: it keeps ringing, and sounds again so that the user sees it and answers from the screen.
+            answering -> if (asWanted) calls.answer() else CallNotifications.post(this, call, true, alert = true)
+            !asWanted -> calls.microphoneFailed()
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        if (running === this) running = null
+    }
+
+    private fun update(call: CallUi) {
+        if (needsMicrophone(call) && !microphone) {
+            if (!enterForeground(call, true)) calls.microphoneFailed()
+        } else {
+            CallNotifications.post(this, call, inForeground)
+        }
+    }
+
+    /**
+     * Goes to the foreground, or changes the type and notification there. False when [withMicrophone] was asked for and
+     * is not allowed. Once added, the microphone stays until the service stops.
+     */
+    private fun enterForeground(call: CallUi?, withMicrophone: Boolean): Boolean {
+        val wanted = microphone || (withMicrophone && mayRecord())
+        var type = 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) type = ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL
+        if (wanted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        try {
+            ServiceCompat.startForeground(
+                this, CallNotifications.ID, CallNotifications.build(this, call, foreground = true), type,
+            )
+            inForeground = true
+            microphone = wanted
+        } catch (e: Exception) {
+            // Refused from the background. Without the microphone it is allowed.
+            if (wanted && !microphone) enterForeground(call, false)
+        }
+        return !withMicrophone || microphone
+    }
+
+    /**
+     * Android 14 and later refuse the microphone type when it may not be used. Android 11 to 13 give the type and then
+     * record silence for a service that was not started from the screen, so there the app has to be on screen.
+     */
+    private fun mayRecord(): Boolean {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return false
+        if (Build.VERSION.SDK_INT !in Build.VERSION_CODES.R..Build.VERSION_CODES.TIRAMISU) return true
+        val process = RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(process)
+        return process.importance == RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
+            process.importance == RunningAppProcessInfo.IMPORTANCE_VISIBLE
+    }
+
+    private fun stop() {
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        inForeground = false
+        microphone = false
+        // False when another start is on its way, which then needs this service.
+        if (stopSelfResult(lastStartId)) running = null
+    }
+
+    companion object {
+        private const val ANSWER = "app.relay.call.ANSWER"
+        private var running: CallService? = null
+
+        /** Outgoing calls are made from the screen, so theirs is on from the start. */
+        private fun needsMicrophone(call: CallUi?): Boolean =
+            call != null && call.phase != CallPhase.Ended && (call.outgoing || call.phase != CallPhase.Incoming)
+
+        /** False when Android refuses: the app is in the background and the user did nothing to allow it. */
+        fun start(context: Context): Boolean = start(context, null)
+
+        private fun start(context: Context, action: String?): Boolean = try {
+            context.startForegroundService(Intent(context, CallService::class.java).setAction(action))
+            true
+        } catch (e: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException, from Android 12.
+            false
+        }
+
+        /**
+         * Shows [call] to Android: through the service, or while Android refuses that, by the notification alone, which
+         * still rings. The service then starts when the user acts.
+         */
+        fun show(context: Context, call: CallUi?) {
+            val service = running
+            when {
+                call == null -> {
+                    service?.stop()
+                    CallNotifications.cancel(context)
+                }
+                service != null -> service.update(call)
+                call.phase == CallPhase.Ended -> CallNotifications.cancel(context)
+                !start(context) ->
+                    if (needsMicrophone(call)) {
+                        (context.applicationContext as RelayApplication).callManager.microphoneFailed()
+                    } else {
+                        CallNotifications.post(context, call, false)
+                    }
+            }
+        }
+
+        /**
+         * Answers the ringing call, with the microphone type on the service first. When that cannot be had, the call
+         * keeps ringing. From the call screen this works; from a headset, watch or car with no screen open, Android may
+         * refuse, and then the notification sounds again.
+         */
+        fun answer(context: Context) {
+            val call = (context.applicationContext as RelayApplication).callManager.call.value ?: return
+            if (call.phase != CallPhase.Incoming) return
+            val granted =
+                context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (!granted || !start(context, ANSWER)) {
+                CallNotifications.post(context, call, running != null, alert = true)
+            }
+        }
+    }
+}

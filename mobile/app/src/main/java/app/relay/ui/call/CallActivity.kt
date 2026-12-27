@@ -1,5 +1,8 @@
 package app.relay.ui.call
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -18,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import app.relay.RelayApplication
 import app.relay.call.CallNotifications
+import app.relay.call.CallService
 import app.relay.ui.theme.RelayTheme
 
 /** The screen of the current call. It shows over the lock screen, so nothing in it leads to the chats. */
@@ -34,6 +38,7 @@ class CallActivity : ComponentActivity() {
             )
         }
         val calls = (application as RelayApplication).callManager
+        answerIfAsked(intent)
         setContent {
             RelayTheme {
                 val call by calls.call.collectAsState()
@@ -48,6 +53,20 @@ class CallActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        answerIfAsked(intent)
+    }
+
+    /** The notification's Answer button opens this screen, so that Android allows the microphone. Once only. */
+    private fun answerIfAsked(intent: Intent) {
+        if (intent.action != ANSWER) return
+        intent.action = null
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            CallService.answer(this)
         }
     }
 

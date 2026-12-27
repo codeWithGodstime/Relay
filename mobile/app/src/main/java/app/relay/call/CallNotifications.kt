@@ -41,6 +41,7 @@ object CallNotifications {
         incoming.vibrationPattern = longArrayOf(0, 1000, 1000)
         incoming.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
         val ongoing = NotificationChannel(CHANNEL_ONGOING, "Ongoing calls", NotificationManager.IMPORTANCE_LOW)
+        ongoing.setSound(null, null)
         val missed = NotificationChannel(CHANNEL_MISSED, "Missed calls", NotificationManager.IMPORTANCE_DEFAULT)
         context.getSystemService(NotificationManager::class.java)
             .createNotificationChannels(listOf(incoming, ongoing, missed))

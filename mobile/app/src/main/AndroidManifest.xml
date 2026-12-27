@@ -14,6 +14,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- The service that keeps a call going with no screen open. MANAGE_OWN_CALLS is what its "phoneCall" type
+         asks for. -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <application
         android:name=".RelayApplication"
@@ -37,6 +43,10 @@
             android:excludeFromRecents="true"
             android:launchMode="singleTask"
             android:taskAffinity="app.relay.call" />
+        <service
+            android:name=".call.CallService"
+            android:exported="false"
+            android:foregroundServiceType="phoneCall|microphone" />
         <receiver
             android:name=".call.CallActionReceiver"
             android:exported="false" />

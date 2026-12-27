@@ -2,7 +2,12 @@ package app.relay
 
 import android.app.Application
 import app.relay.call.CallManager
+import app.relay.call.CallService
 import app.relay.data.RelayRepository
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /** Holds what there must be only one of per process. */
 class RelayApplication : Application() {
@@ -12,7 +17,7 @@ class RelayApplication : Application() {
      */
     private val shared: Pair<RelayRepository, CallManager> by lazy {
         val repository = RelayRepository(this)
-        repository to CallManager(this, repository)
+        repository to CallManager(this, repository).also(::watch)
     }
 
     /**
@@ -23,4 +28,14 @@ class RelayApplication : Application() {
 
     /** The one call manager. */
     val callManager: CallManager get() = shared.second
+
+    /** The one place that tells Android about the current call, with a screen open or not. */
+    private fun watch(calls: CallManager) {
+        MainScope().launch {
+            // Muting shows nowhere outside the call screen.
+            calls.call.map { it?.copy(muted = false) }.distinctUntilChanged().collect {
+                CallService.show(this@RelayApplication, it)
+            }
+        }
+    }
 }
