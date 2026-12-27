@@ -61,6 +61,7 @@ from .serializers import (
     StartConversationSerializer,
     UserSerializer,
 )
+from .turn import ice_servers
 
 User = get_user_model()
 
@@ -199,6 +200,20 @@ class PushTokenView(generics.GenericAPIView):
                 PushToken.objects.filter(token=token).exclude(user=request.user).delete()
             PushToken.objects.update_or_create(user=request.user, defaults={"token": token})
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class IceServersView(generics.GenericAPIView):
+    """
+    GET returns the TURN and STUN addresses with a temporary login, valid 12 hours. An empty list means TURN is not
+    set up on this server. Never cached.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, *args, **kwargs):
+        response = Response({"ice_servers": ice_servers()})
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 class ContactListCreateView(generics.ListCreateAPIView):

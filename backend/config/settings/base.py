@@ -12,6 +12,13 @@ TEST_OTP_CODE = os.environ.get("RELAY_TEST_OTP_CODE", "").strip()
 if TEST_OTP_CODE and not re.fullmatch(r"\d{6}", TEST_OTP_CODE):
     raise ImproperlyConfigured("RELAY_TEST_OTP_CODE must be exactly 6 digits.")
 
+# TURN server for calls (see docs/turn-setup.md). TURN_HOST is the server name on its certificate. TURN_SECRET is the
+# shared secret that coturn's static-auth-secret must match. Set both or neither. Never commit the secret.
+TURN_HOST = os.environ.get("RELAY_TURN_HOST", "").strip()
+TURN_SECRET = os.environ.get("RELAY_TURN_SECRET", "").strip()
+if bool(TURN_HOST) != bool(TURN_SECRET):
+    raise ImproperlyConfigured("Set both RELAY_TURN_HOST and RELAY_TURN_SECRET, or neither.")
+
 INSTALLED_APPS = [
     # daphne must come first so `runserver` serves HTTP and WebSockets over ASGI.
     "daphne",
