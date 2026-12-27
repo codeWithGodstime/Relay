@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.background
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -59,6 +61,7 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.withResumed
 import androidx.compose.runtime.mutableStateMapOf
 import app.relay.data.ChatPreview
 import app.relay.data.ContactList
@@ -284,14 +287,20 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
     var addSaving by remember { mutableStateOf(false) }
     var addError by remember { mutableStateOf<String?>(null) }
 
+    // True while a permission prompt of this shell is up, so that the notification question waits its turn.
+    var askingContacts by remember { mutableStateOf(false) }
+    var askingLocalNetwork by remember { mutableStateOf(false) }
+
     // Any answer to the permission prompt bumps the key: a grant syncs, a denial shows the no-permission state.
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        askingContacts = false
         contactsKey++
     }
 
     // A new account is asked for contacts access straight away.
     LaunchedEffect(Unit) {
         if (freshAccount && !hasContactsPermission(context)) {
+            askingContacts = true
             permissionLauncher.launch(Manifest.permission.READ_CONTACTS)
         }
     }
@@ -299,10 +308,50 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
     // Without local network access the app cannot reach the backend, so the chats stay offline. Ask once
     // the shell opens; a grant reloads the chats at once (the chats also retry on their own).
     val localNetworkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        askingLocalNetwork = false
         reloadKey++
     }
     LaunchedEffect(Unit) {
-        if (needsLocalNetworkPermission(context)) localNetworkLauncher.launch(LOCAL_NETWORK_PERMISSION)
+        if (needsLocalNetworkPermission(context)) {
+            askingLocalNetwork = true
+            localNetworkLauncher.launch(LOCAL_NETWORK_PERMISSION)
+        }
+    }
+
+    // Notifications are asked for once, ever, after the other prompts and with the reason first. Android 12 and older
+    // allow them without asking. This has to stay below the effects above, which say that they are asking.
+    val uiPrefs = remember { context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE) }
+    var explainNotifications by remember { mutableStateOf(false) }
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val screenLifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(askingContacts, askingLocalNetwork) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || askingContacts || askingLocalNetwork) {
+            return@LaunchedEffect
+        }
+        // Not resumed while a permission dialog is still over the screen.
+        screenLifecycle.withResumed {
+            explainNotifications = !uiPrefs.getBoolean(KEY_ASKED_NOTIFICATIONS, false) &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        }
+    }
+    if (explainNotifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        fun answered() {
+            explainNotifications = false
+            uiPrefs.edit().putBoolean(KEY_ASKED_NOTIFICATIONS, true).apply()
+        }
+        AlertDialog(
+            onDismissRequest = ::answered,
+            text = { Text("So you know when someone calls or you miss a call.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        answered()
+                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    },
+                ) { Text("Continue") }
+            },
+            dismissButton = { TextButton(onClick = ::answered) { Text("Not now") } },
+        )
     }
 
     // Real-time: the socket is open while signed in and drives every update here. Nothing polls.
@@ -909,3 +958,6 @@ private const val KEY_RETRY_MAX_MS = 30_000L
 private const val TYPING_TTL_MS = 6_000L
 private const val TYPING_SEND_INTERVAL_MS = 3_000L
 private const val CALL_START_LIMIT_MS = 2_000L
+/** What the screens remember on this phone. Apart from the session, which goes with the account. */
+private const val UI_PREFS = "relay_ui"
+private const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
