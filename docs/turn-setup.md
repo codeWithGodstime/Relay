@@ -2,27 +2,38 @@
 
 Nothing in this file has been run yet.
 
-This sets up coturn on the DigitalOcean droplet. It is the STUN and TURN server for calls, so no third party sees users' addresses.
+This adds coturn to the DigitalOcean droplet that already runs the live Relay backend behind Nginx. The droplet keeps serving the site the whole time. Each step says what it changes, and nothing here removes a firewall rule, a certificate, or the Nginx setup.
 
 Replace these everywhere they appear:
 
-- `REPLACE_ME_TURN_HOST`: the name for the server, such as `turn` plus your domain. It must be on the certificate.
+- `REPLACE_ME_TURN_HOST`: the name the backend already uses on the droplet, without `https://` and without `/api/`. It is the `droplet` entry in `relayEnvs` in `mobile/app/build.gradle.kts`. Its certificate already exists, so no new DNS name or certificate is needed.
 - `REPLACE_ME_DROPLET_PUBLIC_IP`: the droplet's public IPv4 address.
 
-Run the server commands on the droplet, as a user with `sudo`. Never paste the secret into chat or commit it.
+Run the server commands on the droplet with `sudo`. Never paste the secret into chat or commit it.
 
-1. Point the name at the droplet. In your DNS, add an `A` record for `REPLACE_ME_TURN_HOST` with the droplet's public IP. Wait until `dig +short REPLACE_ME_TURN_HOST` prints that IP.
+1. Look at the live server first. Change nothing yet.
 
-2. Install coturn and certbot. The coturn package also includes the test tool `turnutils_uclient`.
+   ```sh
+   sudo ufw status verbose
+   sudo ss -tulpn
+   sudo certbot certificates
+   ```
+
+   Note which ports Nginx uses (80 and 443), whether ufw is active, and the certificate's name and path. If ufw is inactive, do not turn it on in this guide. Skip the ufw commands in step 7.
+
+2. Install coturn. This does not change Nginx.
 
    ```sh
    sudo apt update
-   sudo apt install -y coturn certbot
+   sudo apt install -y coturn
    ```
 
-3. Copy the template and make the secret. Run this from the root of your clone of this repo.
+   The package includes `turnutils_uclient`, used in step 11.
+
+3. Keep the packaged config, then write ours. `cp -n` keeps an existing backup instead of overwriting it.
 
    ```sh
+   sudo cp -n /etc/turnserver.conf /etc/turnserver.conf.packaged
    sudo cp deploy/coturn/turnserver.conf /etc/turnserver.conf
    sudo sed -i "s|REPLACE_ME_SECRET|$(openssl rand -hex 32)|" /etc/turnserver.conf
    sudo nano /etc/turnserver.conf
@@ -30,7 +41,7 @@ Run the server commands on the droplet, as a user with `sudo`. Never paste the s
    sudo chmod 640 /etc/turnserver.conf
    ```
 
-   In `nano`, replace `REPLACE_ME_TURN_HOST` (in `realm` and the certificate paths) and `REPLACE_ME_DROPLET_PUBLIC_IP` (in `allowed-peer-ip`) with the real values. The `sed` line before it makes the secret. Keep the secret out of chat and git. You will need the same value in step 10, so read it from the server only when you set the backend, with `sudo grep static-auth-secret /etc/turnserver.conf`.
+   Run the first two commands from the root of your clone of this repo. In `nano`, replace `REPLACE_ME_TURN_HOST` (in `realm` and the certificate paths) and `REPLACE_ME_DROPLET_PUBLIC_IP` (in `allowed-peer-ip`). The `sed` line writes the secret into the file. You will need the same value in step 10, so read it on the server with `sudo grep static-auth-secret /etc/turnserver.conf`, and keep it out of chat and git.
 
 4. Turn the service on. Ubuntu ships coturn switched off.
 
@@ -39,81 +50,73 @@ Run the server commands on the droplet, as a user with `sudo`. Never paste the s
    grep TURNSERVER_ENABLED /etc/default/coturn
    ```
 
-5. Open the firewall. Allow SSH first, or you can lock yourself out. Port 80 is only for the certificate step, and you remove it in step 8.
-
-   ```sh
-   sudo ufw allow OpenSSH
-   sudo ufw allow 80/tcp
-   sudo ufw allow 3478/udp
-   sudo ufw allow 3478/tcp
-   sudo ufw allow 5349/tcp
-   sudo ufw allow 49152:49999/udp
-   sudo ufw enable
-   sudo ufw status verbose
-   ```
-
-   If the droplet has a DigitalOcean Cloud Firewall, add the same inbound rules there (Networking, then Firewalls). A port open in ufw is still blocked by the Cloud Firewall.
-
-6. Get a certificate from Let's Encrypt. Port 80 must be reachable from the internet.
-
-   ```sh
-   sudo certbot certonly --standalone -d REPLACE_ME_TURN_HOST
-   ```
-
-7. Copy the certificate where coturn can read it, and renew it the same way. The live folder is not readable by the `turnserver` user, so copy it. The hook runs after each renewal and restarts coturn.
+5. Put the certificate where coturn can read it. The live Let's Encrypt folder is not readable by the `turnserver` user, so copy it. Use the same name as step 1.
 
    ```sh
    sudo install -d -o root -g turnserver -m 750 /etc/coturn/certs/REPLACE_ME_TURN_HOST
-   sudo nano /etc/letsencrypt/renewal-hooks/deploy/coturn.sh
-   sudo chmod 755 /etc/letsencrypt/renewal-hooks/deploy/coturn.sh
-   sudo env RENEWED_LINEAGE=/etc/letsencrypt/live/REPLACE_ME_TURN_HOST /etc/letsencrypt/renewal-hooks/deploy/coturn.sh
+   sudo install -o root -g turnserver -m 640 /etc/letsencrypt/live/REPLACE_ME_TURN_HOST/fullchain.pem /etc/coturn/certs/REPLACE_ME_TURN_HOST/fullchain.pem
+   sudo install -o root -g turnserver -m 640 /etc/letsencrypt/live/REPLACE_ME_TURN_HOST/privkey.pem /etc/coturn/certs/REPLACE_ME_TURN_HOST/privkey.pem
    ```
 
-   Put this in `coturn.sh`, with `REPLACE_ME_TURN_HOST` filled in:
+   Alternative only if you want a separate name for TURN: add a DNS `A` record for it to the droplet's IP, wait until `dig +short NEW_NAME` shows the IP, then run `sudo certbot certonly --nginx -d NEW_NAME` and use that name in place of `REPLACE_ME_TURN_HOST` everywhere. Do not use `--standalone`, because port 80 belongs to Nginx.
+
+6. Renew the copy with a deploy hook. certbot runs every deploy hook for every certificate that renews on this machine, so the hook must do nothing for other names. Create `/etc/letsencrypt/renewal-hooks/deploy/coturn.sh`:
 
    ```sh
    #!/bin/sh
    set -e
+   [ "$RENEWED_LINEAGE" = "/etc/letsencrypt/live/REPLACE_ME_TURN_HOST" ] || exit 0
    DEST=/etc/coturn/certs/REPLACE_ME_TURN_HOST
    install -o root -g turnserver -m 640 "$RENEWED_LINEAGE/fullchain.pem" "$DEST/fullchain.pem"
    install -o root -g turnserver -m 640 "$RENEWED_LINEAGE/privkey.pem" "$DEST/privkey.pem"
    systemctl restart coturn
    ```
 
-   Check renewals with `sudo certbot renew --dry-run`.
+   Then make it executable with `sudo chmod 755 /etc/letsencrypt/renewal-hooks/deploy/coturn.sh`. The hook does not restart Nginx. Check that renewal still works with `sudo certbot renew --dry-run`. A dry run does not run the hook, so the copy is checked in the next real renewal.
 
-8. Close port 80 now that the certificate is issued.
+7. Firewall: add the TURN ports only. Never delete a rule, and never change the rules for 80 or 443.
+
+   If ufw is active (from step 1), add these and do not run `ufw enable`:
 
    ```sh
-   sudo ufw delete allow 80/tcp
+   sudo ufw allow 3478/udp
+   sudo ufw allow 3478/tcp
+   sudo ufw allow 5349/tcp
+   sudo ufw allow 49152:49999/udp
+   sudo ufw status verbose
    ```
 
-9. Start coturn and check it.
+   If ufw is inactive, skip these. The droplet then has no host firewall, so only the Cloud Firewall below matters.
+
+   If the droplet has a DigitalOcean Cloud Firewall, add the same four inbound rules in Networking, then Firewalls. Leave the existing rules alone, including the ones for 80 and 443. A port open in ufw is still blocked by the Cloud Firewall.
+
+8. Start coturn and check it, then check that the live site still answers.
 
    ```sh
    sudo systemctl enable --now coturn
    systemctl status coturn --no-pager
    sudo journalctl -u coturn -n 50 --no-pager
+   sudo systemctl status nginx --no-pager
    ```
 
-   The log should show no errors about the certificate, the config file, or permissions.
+   The coturn log should show no errors about the certificate, the config file, or permissions.
 
-10. Set the same name and secret on each backend. The backend reads them when it starts, so restart it after you set them.
+9. Set the same name and secret on each backend that serves calls. Each backend reads them at start, so restart it afterwards. Setting only one of the two stops the backend at start with an error.
 
-    Local backend, in PowerShell on this PC, before `runserver`:
+   Local backend, in PowerShell on this PC, before `runserver`:
 
-    ```powershell
-    $env:RELAY_TURN_HOST = "REPLACE_ME_TURN_HOST"
-    $env:RELAY_TURN_SECRET = "the value from step 3"
-    ```
+   ```powershell
+   $env:RELAY_TURN_HOST = "REPLACE_ME_TURN_HOST"
+   $env:RELAY_TURN_SECRET = "the value from step 3"
+   ```
 
-    Render: in the web service's Environment settings, add `RELAY_TURN_HOST` and `RELAY_TURN_SECRET`, then redeploy.
+   Render: in the web service's Environment settings, add both variables, then redeploy.
 
-    Setting only one of the two stops the backend at start with an error.
+   The droplet's backend: add both variables to its own environment (for example its systemd unit's `Environment=` or env file), then restart it.
 
-11. Test the server.
+10. Test the server.
 
-    a. Get a login. Sign in as a test account, using its phone number. `curl` asks for the password. The answer holds the `username` and `credential`, which last 12 hours.
+    a. Get a login. Sign in as a test account, using its phone number. `curl` asks for the password. The answer holds the `username` and `credential`, which last 12 hours. This example uses the local backend.
 
     ```sh
     curl -s -u REPLACE_ME_PHONE http://127.0.0.1:8000/api/calls/ice/
