@@ -60,6 +60,9 @@ class Call:
 
 calls: dict[str, Call] = {}
 
+# When each account's offers of the last minute were made (time.monotonic()), for MAX_OFFERS_PER_MINUTE.
+offer_times: dict[int, list[float]] = {}
+
 # The event loop holds tasks weakly, so the timers are kept here until they are done.
 timer_tasks: set[asyncio.Task] = set()
 

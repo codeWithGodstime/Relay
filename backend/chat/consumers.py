@@ -1,10 +1,22 @@
+import time
 import uuid
 
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.db import transaction
 
-from .calls import MAX_UNACKED_EVENTS, Call, ack_call, calls, deliver, finish, pending_calls, start_timer
+from .calls import (
+    MAX_OFFERS_PER_MINUTE,
+    MAX_UNACKED_EVENTS,
+    Call,
+    ack_call,
+    calls,
+    deliver,
+    finish,
+    offer_times,
+    pending_calls,
+    start_timer,
+)
 from .models import Conversation, IdentityChange, MessageDelivery, PushToken
 from .presence import active_sockets, peers_presence, record_presence
 from .realtime import (
@@ -189,6 +201,16 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
                         if call.caller_id != self.user.pk:
                             raise ServiceError("Not found.", status=404)
                     else:
+                        # Only offers that got this far count, so sending again after a 409 is not punished.
+                        now = time.monotonic()
+                        # Forget accounts with no offer in the last minute, so this does not grow without limit.
+                        for user_id, times in list(offer_times.items()):
+                            if now - times[-1] >= 60:
+                                del offer_times[user_id]
+                        recent = [t for t in offer_times.get(self.user.pk, []) if now - t < 60]
+                        if len(recent) >= MAX_OFFERS_PER_MINUTE:
+                            raise ServiceError("Too many calls. Wait a minute.", status=429)
+                        offer_times[self.user.pk] = recent + [now]
                         call = Call(call_id, checked["conversation"], self.user, checked["callee"])
                         calls[call_id] = call
                         start_timer(call)
@@ -372,4 +394,6 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
 
     async def chat_revoked(self, event):
         # The account was deleted, disabled or moved to another phone after this socket opened. Close it with the same code as a refused handshake.
+        for call in [c for c in calls.values() if self.user.pk in (c.caller_id, c.callee_id)]:
+            await finish(call, "ended", None)
         await self.close(code=UNAUTHORIZED)
