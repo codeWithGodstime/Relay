@@ -1,5 +1,11 @@
 package app.relay.ui.conversation
 
+import kotlinx.coroutines.Job
+import app.relay.ui.theme.FieldShape
+import app.relay.ui.common.RelayIconButton
+import app.relay.data.UnreadMark
+import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -71,8 +77,6 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.filled.Error as ErrorIcon
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
@@ -136,7 +140,7 @@ import kotlinx.coroutines.launch
 
 enum class ConversationState { Loading, Empty, Populated, Offline }
 
-/** One row of the thread: the encryption note, a day label, a message bubble, or the typing indicator. */
+/** One row of the thread: the encryption note, a day label, the "unread messages" line, a message bubble, or the typing indicator. */
 private sealed interface ThreadRow {
     val key: String
 
@@ -157,6 +161,10 @@ private sealed interface ThreadRow {
         override val key = "msg-${message.key}"
     }
 
+    class Unread(val count: Int) : ThreadRow {
+        override val key = "unread"
+    }
+
     data object Typing : ThreadRow {
         override val key = "typing"
     }
@@ -166,6 +174,10 @@ private sealed interface ThreadRow {
 private class Followed {
     var messageKey: Long? = null
     var rowKey: String? = null
+    var unread: UnreadMark? = null
+
+    /** The last scroll asked for. One asked for while the thread loads only runs once it shows, so a newer one cancels it. */
+    var scroll: Job? = null
 }
 
 /**
@@ -182,6 +194,8 @@ fun ConversationScreen(
     online: Boolean,
     state: ConversationState,
     messages: List<MessagePreview>,
+    /** The messages missed before this chat was opened, or null. */
+    unread: UnreadMark?,
     typing: Boolean,
     keyChanged: Boolean,
     reactable: Boolean,
@@ -200,22 +214,35 @@ fun ConversationScreen(
     val scope = rememberCoroutineScope()
     // The list is reversed: index 0 is the newest row, at the bottom, and it stays anchored there as the
     // keyboard opens. Each day label sits above its first message, so it comes right after that message here.
-    val rows = remember(messages, typing, reactable) { buildRows(messages, typing, encrypted = reactable).asReversed() }
+    val rows = remember(messages, unread, typing, reactable) {
+        buildRows(messages, unread, typing, encrypted = reactable).asReversed()
+    }
     val scrolledUp by remember { derivedStateOf { listState.firstVisibleItemIndex > 1 } }
 
     // Runs before layout. Follows the thread when the reader just sent something, or is already at the bottom
     // and a new row arrived. Otherwise the reader's place is kept.
+    // A chat with missed messages opens at the first of them, with the "unread" line near the top. When they all fit on
+    // screen the list cannot scroll that far, and simply stays at the bottom.
     val followed = remember { Followed() }
+    val unreadIndex = rows.indexOfFirst { it is ThreadRow.Unread }
     SideEffect {
         val newest = messages.lastOrNull()
         val newestRowKey = rows.firstOrNull()?.key
         val sentNewMessage = newest != null && newest.key != followed.messageKey && newest.outgoing
         val newRowAtBottom = newestRowKey != followed.rowKey && listState.firstVisibleItemIndex <= 2
-        if (sentNewMessage || newRowAtBottom) {
+        if (unreadIndex >= 0 && followed.unread != unread) {
+            followed.unread = unread
+            followed.scroll?.cancel()
+            followed.scroll = scope.launch {
+                val height = snapshotFlow { listState.layoutInfo.viewportSize.height }.first { it > 0 }
+                listState.scrollToItem(unreadIndex, scrollOffset = -height * 3 / 4)
+            }
+        } else if (sentNewMessage || newRowAtBottom) {
             listState.requestScrollToItem(0)
             // Once more after layout: if the list was measured with the old rows first, it keeps its old place
             // and the new message would sit hidden below the bottom edge.
-            scope.launch { listState.scrollToItem(0) }
+            followed.scroll?.cancel()
+            followed.scroll = scope.launch { listState.scrollToItem(0) }
         }
         followed.messageKey = newest?.key
         followed.rowKey = newestRowKey
@@ -234,9 +261,7 @@ fun ConversationScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
+                    RelayIconButton(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", onClick = onBack)
                 },
                 title = {
                     // Tapping the name opens the security code for this contact.
@@ -248,7 +273,7 @@ fun ConversationScreen(
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.pressable(onClick = onOpenSecurity),
+                        modifier = Modifier.pressable(shape = CircleShape, onClick = onOpenSecurity).padding(end = 20.dp),
                     ) {
                         InitialsAvatar(initials = contactInitials, size = 40.dp, online = online)
                         Spacer(Modifier.width(12.dp))
@@ -289,8 +314,8 @@ fun ConversationScreen(
         Column(modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
             AnimatedVisibility(
                 visible = state == ConversationState.Offline,
-                enter = expandVertically(tween(Motion.BASE_MS)) + fadeIn(tween(Motion.BASE_MS)),
-                exit = shrinkVertically(tween(Motion.BASE_MS)) + fadeOut(tween(Motion.FAST_MS)),
+                enter = expandVertically(Motion.ease()) + fadeIn(Motion.ease()),
+                exit = shrinkVertically(Motion.ease()) + fadeOut(Motion.ease(Motion.FAST_MS)),
             ) {
                 ConnectingBanner()
             }
@@ -350,6 +375,7 @@ fun ConversationScreen(
                                         onOpenSecurity,
                                     )
                                     is ThreadRow.Day -> DateSeparator(row.label)
+                                    is ThreadRow.Unread -> UnreadSeparator(row.count)
                                     is ThreadRow.Bubble -> {
                                         // Reactions and replies need a delivered message; until then the options button is faded.
                                         val canReply = reactable && row.message.id > 0 && !row.message.failed
@@ -382,12 +408,21 @@ fun ConversationScreen(
                 }
             }
 
-            replyingTo?.let { target ->
-                ReplyBar(
-                    title = if (target.outgoing) "Replying to yourself" else "Replying to $contactName",
-                    text = target.text,
-                    onCancel = { replyingTo = null },
-                )
+            // The last target stays on the bar while it folds away.
+            var shownReply by remember { mutableStateOf<MessagePreview?>(null) }
+            if (replyingTo != null) shownReply = replyingTo
+            AnimatedVisibility(
+                visible = replyingTo != null,
+                enter = expandVertically(Motion.ease()) + fadeIn(Motion.ease()),
+                exit = shrinkVertically(Motion.ease()) + fadeOut(Motion.ease(Motion.FAST_MS)),
+            ) {
+                shownReply?.let { target ->
+                    ReplyBar(
+                        title = if (target.outgoing) "Replying to yourself" else "Replying to $contactName",
+                        text = target.text,
+                        onCancel = { replyingTo = null },
+                    )
+                }
             }
 
             Composer(
@@ -423,8 +458,16 @@ fun ConversationScreen(
 private const val HEART = "❤️"
 private const val SKELETON_DELAY_MS = 200L
 
-/** Turns messages into rows, oldest first: a day label where the day changes, and bubbles grouped by sender and day. */
-private fun buildRows(messages: List<MessagePreview>, typing: Boolean, encrypted: Boolean): List<ThreadRow> {
+/**
+ * Turns messages into rows, oldest first: a day label where the day changes, a line above the first [unread] message,
+ * and bubbles grouped by sender and day.
+ */
+private fun buildRows(
+    messages: List<MessagePreview>,
+    unread: UnreadMark?,
+    typing: Boolean,
+    encrypted: Boolean,
+): List<ThreadRow> {
     val rows = mutableListOf<ThreadRow>()
     if (encrypted) rows += ThreadRow.Encrypted
     messages.forEachIndexed { index, message ->
@@ -433,10 +476,11 @@ private fun buildRows(messages: List<MessagePreview>, typing: Boolean, encrypted
         val day = dayOf(message.sentAt)
         val previousDay = previous?.let { dayOf(it.sentAt) }
         if (day != null && day != previousDay) rows += ThreadRow.Day(dayLabel(day))
+        if (unread != null && message.id == unread.firstId) rows += ThreadRow.Unread(unread.count)
         val groupedWithPrevious = previous != null && previous.outgoing == message.outgoing &&
-            !previous.keyChangeNote && day == previousDay
+            !previous.keyChangeNote && day == previousDay && message.id != unread?.firstId
         val groupedWithNext = next != null && next.outgoing == message.outgoing &&
-            !next.keyChangeNote && dayOf(next.sentAt) == day
+            !next.keyChangeNote && dayOf(next.sentAt) == day && next.id != unread?.firstId
         rows += if (message.keyChangeNote) ThreadRow.KeyChanged(message.key, message.keyChangeSelf) else ThreadRow.Bubble(message, first = !groupedWithPrevious, last = !groupedWithNext)
     }
     if (typing) rows += ThreadRow.Typing
@@ -463,7 +507,12 @@ private fun JumpToLatestButton(visible: Boolean, onClick: () -> Unit, modifier: 
         enter = scaleIn(Motion.pop()) + fadeIn(),
         exit = scaleOut() + fadeOut(),
     ) {
-        SmallFloatingActionButton(onClick = onClick, containerColor = Background, contentColor = Primary) {
+        SmallFloatingActionButton(
+            onClick = onClick,
+            shape = CircleShape,
+            containerColor = Background,
+            contentColor = Primary,
+        ) {
             Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Jump to latest")
         }
     }
@@ -475,7 +524,7 @@ private fun ConnectingBanner() {
         modifier = Modifier
             .fillMaxWidth()
             .height(40.dp)
-            .background(Warning.copy(alpha = 0.15f))
+            .background(Warning.copy(alpha = 0.08f))
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -499,6 +548,29 @@ private fun DateSeparator(label: String) {
     }
 }
 
+/** The line above the first message that arrived while the chat was closed. */
+@Composable
+private fun UnreadSeparator(count: Int) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f).height(1.dp).background(Border))
+        Text(
+            if (count == 1) "1 unread message" else "$count unread messages",
+            color = Primary,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier
+                .padding(horizontal = 8.dp)
+                .background(PrimarySoft, CircleShape)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+        Box(Modifier.weight(1f).height(1.dp).background(Border))
+    }
+}
+
 private fun encryptedText(contactName: String) =
     "Messages are end-to-end encrypted. Only you and $contactName can read them. Tap to check the security code."
 
@@ -509,9 +581,8 @@ private fun ThreadNote(text: String, onClick: () -> Unit) {
         Row(
             modifier = Modifier
                 .widthIn(max = 320.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .pressable(shape = FieldShape, onClick = onClick)
                 .background(PrimarySoft)
-                .pressable(onClick = onClick)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -532,9 +603,9 @@ private fun ThreadNote(text: String, onClick: () -> Unit) {
  * group; the corners that touch the previous or next bubble of the same sender are tightened.
  */
 private fun bubbleShape(outgoing: Boolean, first: Boolean, last: Boolean): RoundedCornerShape {
-    val big = 18.dp
-    val small = 6.dp
-    val tail = 4.dp
+    val big = 22.dp
+    val small = 10.dp
+    val tail = 8.dp
     return if (outgoing) {
         RoundedCornerShape(
             topStart = big,
@@ -585,11 +656,7 @@ private fun BubbleRow(
             horizontalArrangement = if (outgoing) Arrangement.End else Arrangement.Start,
         ) {
             if (outgoing && message.failed) {
-                IconButton(
-                    onClick = onRetry,
-                    modifier = Modifier.size(40.dp),
-                    colors = IconButtonDefaults.iconButtonColors(contentColor = Error),
-                ) { Icon(Icons.Filled.Refresh, contentDescription = "Retry sending") }
+                RelayIconButton(Icons.Filled.Refresh, contentDescription = "Retry sending", onClick = onRetry, size = 40.dp, tint = Error)
             } else if (outgoing && reactable) {
                 MessageOptionsButton(enabled = canReply, onClick = onOpenReactions)
             }
@@ -606,7 +673,7 @@ private fun BubbleRow(
                         onLongClick = if (canReply) onOpenReactions else null,
                         onDoubleClick = if (canReply) onQuickReact else null,
                     )
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
                 horizontalAlignment = Alignment.Start,
             ) {
                 if (quote != null) {
@@ -614,9 +681,9 @@ private fun BubbleRow(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(14.dp))
                             .background(if (outgoing) Background.copy(alpha = 0.18f) else Background)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
                         Text(
                             quote,
@@ -650,7 +717,7 @@ private fun BubbleRow(
                             message.failed -> Icon(
                                 Icons.Filled.ErrorIcon,
                                 contentDescription = "Failed",
-                                tint = Error,
+                                tint = Background,
                                 modifier = Modifier.size(16.dp),
                             )
                             message.waiting -> Icon(
@@ -686,14 +753,15 @@ private fun BubbleRow(
 /** Opens the message actions sheet (reply and reactions). Faded until the message can be replied to. */
 @Composable
 private fun MessageOptionsButton(enabled: Boolean, onClick: () -> Unit) {
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(32.dp)) {
-        Icon(
-            Icons.Filled.MoreVert,
-            contentDescription = "Message options",
-            tint = TextMuted.copy(alpha = if (enabled) 1f else 0.3f),
-            modifier = Modifier.size(18.dp),
-        )
-    }
+    RelayIconButton(
+        Icons.Filled.MoreVert,
+        contentDescription = "Message options",
+        onClick = onClick,
+        size = 32.dp,
+        iconSize = 18.dp,
+        enabled = enabled,
+        tint = TextMuted.copy(alpha = if (enabled) 0.7f else 0.3f),
+    )
 }
 
 /** One thin tick: the server has the message. Drawn here because the Material tick is too heavy at this size. */
@@ -715,7 +783,7 @@ private fun ReplyBar(title: String, text: String, onCancel: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = 12.dp, end = 12.dp, top = 8.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(FieldShape)
             .background(Surface)
             .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -746,9 +814,7 @@ private fun ReplyBar(title: String, text: String, onCancel: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onCancel, modifier = Modifier.size(40.dp)) {
-            Icon(Icons.Filled.Close, contentDescription = "Cancel reply", tint = TextMuted)
-        }
+        RelayIconButton(Icons.Filled.Close, contentDescription = "Cancel reply", onClick = onCancel, size = 40.dp, tint = TextMuted)
     }
 }
 
@@ -776,7 +842,7 @@ private fun ReactionChipView(chip: ReactionChip, enabled: Boolean, onClick: () -
         label = "chip-background",
     )
     val border by animateColorAsState(
-        targetValue = if (chip.mine) Primary else Border,
+        targetValue = if (chip.mine) Primary.copy(alpha = 0.4f) else Border,
         animationSpec = tween(Motion.FAST_MS),
         label = "chip-border",
     )
@@ -786,10 +852,9 @@ private fun ReactionChipView(chip: ReactionChip, enabled: Boolean, onClick: () -
     ) {
         Row(
             modifier = Modifier
-                .clip(CircleShape)
+                .pressable(enabled = enabled, shape = CircleShape, pressedScale = 0.9f, onClick = onClick)
                 .background(background)
                 .border(1.dp, border, CircleShape)
-                .pressable(enabled = enabled, onClick = onClick)
                 .padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -855,15 +920,15 @@ private fun LoadingBubbles() {
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(Modifier.width(200.dp).height(44.dp).shimmer(progress, RoundedCornerShape(18.dp)))
+        Box(Modifier.width(200.dp).height(44.dp).shimmer(progress, RoundedCornerShape(22.dp)))
         Box(
             Modifier
                 .fillMaxWidth()
                 .padding(start = 120.dp)
                 .height(56.dp)
-                .shimmer(progress, RoundedCornerShape(18.dp)),
+                .shimmer(progress, RoundedCornerShape(22.dp)),
         )
-        Box(Modifier.width(150.dp).height(40.dp).shimmer(progress, RoundedCornerShape(18.dp)))
+        Box(Modifier.width(150.dp).height(40.dp).shimmer(progress, RoundedCornerShape(22.dp)))
     }
 }
 
@@ -917,7 +982,7 @@ private fun Composer(onTyping: () -> Unit, onSend: (String) -> Unit) {
     val canSend = value.isNotBlank()
     var focused by remember { mutableStateOf(false) }
     val borderColor by animateColorAsState(
-        targetValue = if (focused) Primary else Border,
+        targetValue = if (focused) Primary.copy(alpha = 0.5f) else Border,
         animationSpec = tween(Motion.FAST_MS),
         label = "composer-border",
     )
@@ -971,9 +1036,8 @@ private fun Composer(onTyping: () -> Unit, onSend: (String) -> Unit) {
                     Box(
                         modifier = Modifier
                             .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Primary)
-                            .pressable(enabled = canSend, onClick = { submit() }),
+                            .pressable(enabled = canSend, shape = CircleShape, pressedScale = 0.86f, onClick = { submit() })
+                            .background(Primary),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(

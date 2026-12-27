@@ -22,6 +22,9 @@ data class ChatPreview(
     val unsaved: Boolean = false,
 )
 
+/** Where the unread messages of a chat began when it was opened, and how many there were. */
+data class UnreadMark(val firstId: Long, val count: Int)
+
 /** Whether a contact has the app open now, and when they last did (null when unknown). */
 data class Presence(val online: Boolean, val lastSeenMs: Long?)
 

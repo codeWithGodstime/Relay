@@ -1,5 +1,6 @@
 package app.relay.ui.conversation
 
+import app.relay.ui.theme.CardShape
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -74,7 +75,7 @@ fun ReactionPicker(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pressable(onClick = onReply)
+                    .pressable(shape = CardShape, onClick = onReply)
                     .padding(horizontal = 24.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -134,9 +135,8 @@ private fun ReactionOption(emoji: String, selected: Boolean, index: Int, onClick
                 scaleY = appear.value
             }
             .size(56.dp)
-            .clip(CircleShape)
-            .background(background)
-            .pressable(onClick = onClick),
+            .pressable(shape = CircleShape, pressedScale = 0.86f, onClick = onClick)
+            .background(background),
         contentAlignment = Alignment.Center,
     ) {
         Text(emoji, fontSize = 26.sp)

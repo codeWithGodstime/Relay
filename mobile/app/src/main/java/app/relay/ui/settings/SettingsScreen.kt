@@ -1,7 +1,8 @@
 package app.relay.ui.settings
 
+import app.relay.ui.theme.CardShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
@@ -41,7 +41,6 @@ import androidx.compose.ui.unit.sp
 import app.relay.ui.common.InitialsAvatar
 import app.relay.ui.common.RelayPrimaryButton
 import app.relay.ui.theme.Background
-import app.relay.ui.theme.Border
 import app.relay.ui.theme.Error
 import app.relay.ui.theme.Surface
 import app.relay.ui.theme.TextMuted
@@ -56,7 +55,6 @@ fun SettingsScreen(
     onOpenRow: (String) -> Unit,
     deleting: Boolean,
     onDeleteAccount: () -> Unit,
-    bottomBar: @Composable () -> Unit,
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     if (confirmDelete) {
@@ -85,7 +83,6 @@ fun SettingsScreen(
     }
     Scaffold(
         containerColor = Background,
-        bottomBar = bottomBar,
     ) { padding ->
         Column(
             modifier = Modifier
@@ -99,8 +96,7 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, Border, RoundedCornerShape(16.dp))
-                    .background(Surface, RoundedCornerShape(16.dp))
+                    .background(Surface, CardShape)
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -115,8 +111,8 @@ fun SettingsScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, Border, RoundedCornerShape(16.dp))
-                    .background(Background, RoundedCornerShape(16.dp)),
+                    .clip(CardShape)
+                    .background(Surface),
             ) {
                 SettingsRow(Icons.Filled.Person, "Account") { onOpenRow("Account") }
                 SettingsRow(Icons.Filled.Notifications, "Notifications") { onOpenRow("Notifications") }
@@ -128,8 +124,8 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, Border, RoundedCornerShape(16.dp))
-                    .pressable(onClick = { if (!deleting) confirmDelete = true })
+                    .pressable(shape = CardShape, onClick = { if (!deleting) confirmDelete = true })
+                    .background(Error.copy(alpha = 0.07f))
                     .padding(horizontal = 16.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -146,7 +142,7 @@ private fun SettingsRow(icon: ImageVector, label: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .pressable(onClick = onClick)
+            .pressable(shape = CardShape, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

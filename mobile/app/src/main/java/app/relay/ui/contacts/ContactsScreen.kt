@@ -1,7 +1,9 @@
 package app.relay.ui.contacts
 
+import app.relay.ui.theme.CardShape
+import app.relay.ui.common.RelayTextField
+import app.relay.ui.common.RelayIconButton
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import app.relay.ui.common.pressable
@@ -17,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Contacts
@@ -27,10 +28,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -49,7 +47,6 @@ import app.relay.ui.common.EmptyState
 import app.relay.ui.common.InitialsAvatar
 import app.relay.ui.common.RelayPrimaryButton
 import app.relay.ui.theme.Background
-import app.relay.ui.theme.Border
 import app.relay.ui.theme.Primary
 import app.relay.ui.theme.PrimarySoft
 import app.relay.ui.theme.Surface
@@ -78,7 +75,6 @@ fun ContactsScreen(
     onAddContact: () -> Unit,
     onInviteBySms: () -> Unit,
     onAllowAccess: () -> Unit,
-    bottomBar: @Composable () -> Unit,
 ) {
     val searching = query.isNotBlank()
     val matchesOn = onRelay.filter { matchesContact(it, query) }
@@ -94,24 +90,21 @@ fun ContactsScreen(
             TopAppBar(
                 title = { Text("Contacts", color = TextPrimary, fontSize = 28.sp, fontWeight = FontWeight.SemiBold) },
                 actions = {
-                    IconButton(onClick = onAddContact) { Icon(Icons.Filled.PersonAdd, contentDescription = "Add contact") }
+                    RelayIconButton(Icons.Filled.PersonAdd, contentDescription = "Add contact", onClick = onAddContact)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Background),
             )
         },
-        bottomBar = bottomBar,
     ) { padding ->
         LazyColumn(modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 16.dp)) {
             if (state != ContactsState.NoPermission) {
                 item {
-                    OutlinedTextField(
+                    RelayTextField(
                         value = query,
                         onValueChange = onQueryChange,
-                        singleLine = true,
-                        placeholder = { Text("Search contacts by name or number", color = TextMuted) },
+                        placeholder = "Search contacts by name or number",
                         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = TextMuted) },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                        modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(16.dp))
                 }
@@ -156,7 +149,6 @@ fun ContactsScreen(
                             item { SectionTitle("On Relay") }
                             items(matchesOn, key = { "on-${it.phone}" }) { contact ->
                                 OnRelayRow(contact, onClick = { onOpenContact(contact) }, modifier = Modifier.animateItem())
-                                HorizontalDivider(color = Border)
                             }
                         } else if (state == ContactsState.Empty && !searching) {
                             item {
@@ -188,7 +180,6 @@ fun ContactsScreen(
                             }
                             items(matchesInvite, key = { "invite-${it.phone}" }) { contact ->
                                 InviteContactRow(contact, showBadge = discovered)
-                                HorizontalDivider(color = Border)
                             }
                         }
                     }
@@ -220,8 +211,8 @@ private fun SectionTitle(text: String) {
 private fun StatusBadge(label: String, onRelay: Boolean) {
     Box(
         modifier = Modifier
-            .background(if (onRelay) PrimarySoft else Surface, RoundedCornerShape(12.dp))
-            .padding(horizontal = 8.dp, vertical = 2.dp),
+            .background(if (onRelay) PrimarySoft else Surface, CircleShape)
+            .padding(horizontal = 10.dp, vertical = 2.dp),
     ) {
         Text(
             label,
@@ -238,7 +229,7 @@ private fun OnRelayRow(contact: ContactPreview, onClick: () -> Unit, modifier: M
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .pressable(onClick = onClick)
+            .pressable(shape = CardShape, onClick = onClick)
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -289,9 +280,8 @@ private fun NumberRow(number: String, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Border, RoundedCornerShape(16.dp))
-            .background(Surface, RoundedCornerShape(16.dp))
-            .pressable(onClick = onClick)
+            .pressable(shape = CardShape, onClick = onClick)
+            .background(Surface)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -316,9 +306,8 @@ private fun InviteRow(onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, Border, RoundedCornerShape(16.dp))
-            .background(Surface, RoundedCornerShape(16.dp))
-            .pressable(onClick = onClick)
+            .pressable(shape = CardShape, onClick = onClick)
+            .background(Surface)
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

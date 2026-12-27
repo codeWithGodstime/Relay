@@ -1,8 +1,12 @@
 package app.relay.ui.security
 
+import app.relay.ui.theme.CardShape
+import app.relay.ui.theme.Border
+import app.relay.ui.common.RelayPrimaryButton
+import app.relay.ui.common.RelayIconButton
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,10 +18,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -58,9 +58,7 @@ fun SecurityScreen(
         topBar = {
             TopAppBar(
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                    }
+                    RelayIconButton(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", onClick = onBack)
                 },
                 title = {
                     Text("Security code", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -112,18 +110,19 @@ fun SecurityScreen(
             if (info.verified) {
                 Text("Verified", color = Primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
-                OutlinedButton(onClick = { onVerifiedChange(false) }, modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { onVerifiedChange(false) },
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    border = BorderStroke(1.dp, Border),
+                ) {
                     Text("Clear verified mark")
                 }
             } else {
-                Button(
+                RelayPrimaryButton(
+                    text = "The codes match",
                     onClick = { onVerifiedChange(true) },
                     enabled = info.code != null,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.buttonColors(containerColor = Primary),
-                ) {
-                    Text("The codes match")
-                }
+                )
             }
         }
     }
@@ -150,14 +149,13 @@ private fun KeyChangedBlock(contactName: String, changedCode: String?, onAccept:
         Spacer(Modifier.height(16.dp))
         CodeBlock(changedCode)
         Spacer(Modifier.height(16.dp))
-        Button(
+        RelayPrimaryButton(
+            text = "Accept the new code",
             onClick = onAccept,
             enabled = changedCode != null,
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = Warning),
-        ) {
-            Text("Accept the new code")
-        }
+            color = Warning,
+            pressedColor = Warning.copy(alpha = 0.85f),
+        )
     }
 }
 
@@ -167,7 +165,7 @@ private fun CodeBlock(code: String?) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(CardShape)
             .background(Surface)
             .padding(16.dp),
     ) {

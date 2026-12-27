@@ -1,5 +1,8 @@
 package app.relay.ui.contacts
 
+import app.relay.ui.theme.FieldShape
+import app.relay.ui.common.RelayTextField
+import app.relay.ui.common.RelayIconButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -11,18 +14,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -42,7 +40,6 @@ import app.relay.ui.common.RelayPrimaryButton
 import app.relay.ui.theme.Background
 import app.relay.ui.theme.Border
 import app.relay.ui.theme.Error
-import app.relay.ui.theme.Primary
 import app.relay.ui.theme.Surface
 import app.relay.ui.theme.TextMuted
 import app.relay.ui.theme.TextPrimary
@@ -74,9 +71,7 @@ fun AddContactScreen(
             TopAppBar(
                 title = { Text("Add contact", color = TextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
-                    }
+                    RelayIconButton(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", onClick = onBack)
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Background),
             )
@@ -101,31 +96,21 @@ fun AddContactScreen(
                 Box(
                     modifier = Modifier
                         .height(52.dp)
-                        .background(Surface, RoundedCornerShape(12.dp))
-                        .border(1.dp, Border, RoundedCornerShape(12.dp))
+                        .background(Surface, FieldShape)
+                        .border(1.5.dp, Border, FieldShape)
                         .padding(horizontal = 16.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text("+234", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                 }
                 Spacer(Modifier.width(12.dp))
-                TextField(
+                RelayTextField(
                     value = input,
                     onValueChange = { input = it },
-                    placeholder = { Text("080 1234 5678", color = TextMuted) },
-                    singleLine = true,
+                    placeholder = "080 1234 5678",
                     isError = shownError != null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Surface,
-                        unfocusedContainerColor = Surface,
-                        errorContainerColor = Surface,
-                        focusedIndicatorColor = Primary,
-                        unfocusedIndicatorColor = Border,
-                        errorIndicatorColor = Error,
-                    ),
-                    modifier = Modifier.weight(1f).height(52.dp),
+                    modifier = Modifier.weight(1f),
                 )
             }
             if (shownError != null) {

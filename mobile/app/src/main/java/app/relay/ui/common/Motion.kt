@@ -1,7 +1,13 @@
 package app.relay.ui.common
 
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.SpringSpec
@@ -34,35 +40,64 @@ import app.relay.ui.theme.Surface
 
 /**
  * The motion rules for the whole app, so every screen moves the same way.
- *  - Taps respond with a quick spring squeeze (see [pressable]).
+ *  - Taps respond with a gentle spring squeeze (see [pressable]).
  *  - Things that appear pop in with a slight bounce ([popIn], [Motion.pop]).
- *  - Screens slide or cross-fade with standard ease-out tweens (durations below).
- * Keep durations short. Anything over ~300 ms starts to feel slow in a chat app.
+ *  - A pushed screen glides in from the right while the one below drifts left ([pushIn], [pushOut], [recede]).
+ *  - Everything else fades or slides on the same soft curve ([ease]).
+ * Movement should feel calm, not snappy. Keep it under ~450 ms so the app never feels slow.
  */
 object Motion {
-    const val FAST_MS = 160
-    const val BASE_MS = 240
-    const val SLOW_MS = 320
+    const val FAST_MS = 200
+    const val BASE_MS = 320
+    const val SLOW_MS = 420
 
-    /** Squeeze on press and release. Quick, with a little overshoot. */
-    fun <T> press(): SpringSpec<T> = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
+    /** Leaves gently and settles slowly, so nothing starts or stops abruptly. */
+    val Soft = CubicBezierEasing(0.3f, 0f, 0.1f, 1f)
+
+    /** Squeeze on press and release. Soft, with a hint of overshoot on the way back. */
+    fun <T> press(): SpringSpec<T> = spring(dampingRatio = 0.6f, stiffness = 380f)
 
     /** Pop-in for chips, badges, and icons. Bouncy enough to feel alive, settles fast. */
     fun <T> pop(): SpringSpec<T> = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
 
     /** Standard ease for slides, fades, and colour changes. */
-    fun <T> ease(durationMs: Int = BASE_MS) = tween<T>(durationMillis = durationMs, easing = FastOutSlowInEasing)
+    fun <T> ease(durationMs: Int = BASE_MS) = tween<T>(durationMillis = durationMs, easing = Soft)
+
+    /**
+     * A pushed screen (a chat, add contact, the security code) arriving over the current one. It stays solid: fading
+     * it as well would show both screens through each other.
+     */
+    fun pushIn(): EnterTransition = slideInHorizontally(ease(SLOW_MS)) { it }
+
+    /** The same screen leaving on Back. */
+    fun pushOut(): ExitTransition = slideOutHorizontally(ease(SLOW_MS)) { it }
+}
+
+/** Drifts the screen left and dims it a little while [covered] by a pushed screen, and brings it back after. */
+@Composable
+fun Modifier.recede(covered: Boolean): Modifier {
+    val progress by animateFloatAsState(if (covered) 1f else 0f, Motion.ease(Motion.SLOW_MS), label = "recede")
+    return this.graphicsLayer {
+        translationX = -size.width * 0.2f * progress
+        alpha = 1f - 0.4f * progress
+    }
 }
 
 /**
  * A tappable area that squeezes slightly while pressed, then springs back. Use it on rows, chips, and
- * cards instead of a plain `clickable`, so every tap gets the same feedback.
+ * cards instead of a plain `clickable`, so every tap gets the same feedback. The touch ripple stays inside [shape].
+ * Put the background and border after it, so they squeeze too.
  */
-fun Modifier.pressable(enabled: Boolean = true, onClick: () -> Unit): Modifier = composed {
+fun Modifier.pressable(
+    enabled: Boolean = true,
+    shape: Shape = RectangleShape,
+    pressedScale: Float = 0.97f,
+    onClick: () -> Unit,
+): Modifier = composed {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.96f else 1f,
+        targetValue = if (pressed && enabled) pressedScale else 1f,
         animationSpec = Motion.press(),
         label = "press-scale",
     )
@@ -71,10 +106,12 @@ fun Modifier.pressable(enabled: Boolean = true, onClick: () -> Unit): Modifier =
             scaleX = scale
             scaleY = scale
         }
+        .clip(shape)
         .clickable(
             interactionSource = source,
             indication = LocalIndication.current,
             enabled = enabled,
+            role = Role.Button,
             onClick = onClick,
         )
 }
