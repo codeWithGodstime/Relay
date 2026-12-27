@@ -8,6 +8,7 @@ import android.os.Build
 import android.telecom.DisconnectCause
 import androidx.core.net.toUri
 import androidx.core.telecom.CallAttributesCompat
+import androidx.core.telecom.CallControlResult
 import androidx.core.telecom.CallControlScope
 import androidx.core.telecom.CallEndpointCompat
 import androidx.core.telecom.CallsManager
@@ -44,6 +45,9 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
         /** What talks to telecom inside the session. */
         var work: Job? = null
 
+        /** Null until telecom took the call. */
+        var control: CallControlScope? = null
+
         /** A headset, watch or car answered, so telecom must not be told again. */
         var answeredByTelecom = false
 
@@ -64,6 +68,10 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
 
     /** The audio mode to go back to, while the audio is switched here and not by telecom. */
     private var modeBefore: Int? = null
+
+    init {
+        calls.offerResume(::resume)
+    }
 
     fun update(call: CallUi?) {
         session?.let {
@@ -107,6 +115,7 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
                 ) {
                     added = true
                     val control = this
+                    new.control = control
                     if (!new.disconnected) new.work = launch { control.carry(new) }
                 }
             } catch (e: Exception) {
@@ -167,7 +176,8 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
                     withTimeoutOrNull(RELEASE_MS) { answer(CallAttributesCompat.CALL_TYPE_AUDIO_CALL) }
                 }
             }
-            if (!active && call.phase == CallPhase.Active) {
+            // Not while held: that would take the call back from whatever it is held for.
+            if (!active && call.phase == CallPhase.Active && !call.held) {
                 active = true
                 withTimeoutOrNull(RELEASE_MS) { setActive() }
             }
@@ -202,6 +212,27 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
         start(call, again = true)
         // A cancellation, so that the failure ends this callback and nothing else.
         throw CancellationException()
+    }
+
+    /**
+     * Resume was pressed. The call comes off hold only when telecom takes it back, which it may refuse, for example
+     * while a mobile call is still on: it then stays held. Without telecom there is nobody to ask. When telecom makes
+     * the call active by itself, onSetActive does the same.
+     */
+    private fun resume() {
+        scope.launch {
+            val current = session ?: return@launch
+            if (!current.lost) {
+                // Before Android 14 telecom agrees to whatever is asked, so a mobile call is looked for here.
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                    audio.mode == AudioManager.MODE_IN_CALL
+                ) return@launch
+                val control = current.control ?: return@launch
+                val result = runCatching { withTimeoutOrNull(RELEASE_MS) { control.setActive() } }.getOrNull()
+                if (result !is CallControlResult.Success || session !== current) return@launch
+            }
+            calls.setHeld(false)
+        }
     }
 
     /** A button or the system ended the call. It is not told back: telecom knows. */

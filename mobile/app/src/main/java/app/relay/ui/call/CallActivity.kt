@@ -125,6 +125,7 @@ class CallActivity : ComponentActivity() {
                             onHangUp = calls::hangUp,
                             onToggleMute = calls::toggleMute,
                             onChooseRoute = calls::chooseRoute,
+                            onResume = calls::resume,
                             microphoneRefused = refused != null,
                             onOpenSettings = ::openSettings,
                         )

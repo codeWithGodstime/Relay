@@ -253,6 +253,9 @@ Setup events, sent as the `call` request with `conversation_id`, `call_id` (a UU
   the caller makes the new offer (an ICE restart): the called phone sends `update` with `restart`, and the caller
   sends an offer. The called phone answers it. When the connection drops, a restart follows after 3 seconds (at once if
   it fails). If it has not recovered after 20 seconds, the call ends with "Call ended. The connection was lost."
+- **Hold.** When Android puts a call on hold, for example for a mobile call, the phone sends and plays no audio and
+  shows "On hold" with a Resume button. Resume asks Android's telecom system first, and the call stays held if it
+  refuses. Hold is local: the other phone and the server are told nothing.
 - **Keys in the call.** WebRTC encrypts the audio with DTLS-SRTP. Each call has its own PeerConnection and certificate,
   and the certificate's fingerprint is in the SDP. The SDP travels only inside the ciphertext, so the server cannot
   swap the fingerprint and listen in. There is no unencrypted fallback: if encryption fails, the call does not start.

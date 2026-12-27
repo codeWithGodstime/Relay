@@ -51,7 +51,7 @@ object CallNotifications {
     }
 
     /** Where the call stands, in words. Empty while the audio is up, where the time is shown instead. */
-    fun status(call: CallUi): String = when (call.phase) {
+    fun status(call: CallUi): String = if (call.held) "On hold" else when (call.phase) {
         CallPhase.Dialing -> "Calling..."
         CallPhase.RingingOut -> "Ringing..."
         CallPhase.Incoming -> "Relay voice call"

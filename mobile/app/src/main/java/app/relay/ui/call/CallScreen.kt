@@ -97,6 +97,7 @@ fun CallScreen(
     onHangUp: () -> Unit,
     onToggleMute: () -> Unit,
     onChooseRoute: (AudioRoute) -> Unit,
+    onResume: () -> Unit,
     modifier: Modifier = Modifier,
     microphoneRefused: Boolean = false,
     onOpenSettings: () -> Unit = {},
@@ -139,7 +140,7 @@ fun CallScreen(
             Spacer(Modifier.height(8.dp))
 
             // Set while the audio is up, when the time is shown in place of the status.
-            val since = call.connectedAtMs?.takeIf { call.phase == CallPhase.Active }
+            val since = call.connectedAtMs?.takeIf { call.phase == CallPhase.Active && !call.held }
             val elapsed by produceState(0L, since) {
                 while (since != null) {
                     val ms = SystemClock.elapsedRealtime() - since
@@ -180,6 +181,11 @@ fun CallScreen(
             }
         }
         Spacer(Modifier.height(16.dp))
+
+        if (call.held) {
+            RelayPrimaryButton("Resume", onClick = onResume, modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth())
+            Spacer(Modifier.height(24.dp))
+        }
 
         when (call.phase) {
             CallPhase.Incoming -> Row(

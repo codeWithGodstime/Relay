@@ -57,6 +57,8 @@ data class CallUi(
     val outgoing: Boolean,
     val connectedAtMs: Long?,
     val muted: Boolean,
+    /** Android put the call on hold, for example for a mobile call: neither side hears the other. */
+    val held: Boolean,
     val message: String?,
     val session: Int,
     /** Whether the other person is in this phone's address book, as far as was looked up. */
@@ -170,6 +172,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
     /** Where the call's audio can go, and where it goes now. Empty while nothing can tell. */
     val audioRoutes: StateFlow<List<AudioRoute>> = routes.asStateFlow()
     private var switchRoute: (AudioRoute) -> Unit = {}
+    private var askResume: () -> Unit = {}
 
     init {
         @OptIn(ExperimentalCoroutinesApi::class)
@@ -259,11 +262,19 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         routes.value = offered
     }
 
+    /** Puts the call on hold, or takes it off. Only this phone: the other one is told nothing. */
     fun setHeld(held: Boolean) = post {
         val call = liveCall() ?: return@post
         call.held = held
         withContext(Dispatchers.Main) { call.peer?.setHeld(held) }
+        publish()
     }
+
+    /** The user wants the held call back. Whether it can be is for what was given to [offerResume] to find out. */
+    fun resume() = post { askResume() }
+
+    /** For whatever put the call on hold: [ask] takes it off with [setHeld], when it may. */
+    fun offerResume(ask: () -> Unit) = post { askResume = ask }
 
     private suspend fun refuse(call: Call) {
         call.declined = true
@@ -827,6 +838,8 @@ class CallManager(context: Context, private val repo: RelayRepository) {
                 outgoing = it.outgoing,
                 connectedAtMs = it.connectedAt,
                 muted = it.muted,
+                // Not while it rings or once it is over, where there is nothing to resume.
+                held = it.held && it.phase != CallPhase.Incoming && it.phase != CallPhase.Ended,
                 message = it.message,
                 session = it.session,
                 saved = it.saved,
