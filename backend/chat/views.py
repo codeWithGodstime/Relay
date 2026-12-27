@@ -204,14 +204,14 @@ class PushTokenView(generics.GenericAPIView):
 
 class IceServersView(generics.GenericAPIView):
     """
-    GET returns the TURN and STUN addresses with a temporary login, valid 12 hours. An empty list means TURN is not
+    GET returns the TURN and STUN addresses with a temporary login, valid 12 to 13 hours. An empty list means TURN is not
     set up on this server. Never cached.
     """
 
     permission_classes = [IsAuthenticated]
 
     def get(self, request, *args, **kwargs):
-        response = Response({"ice_servers": ice_servers()})
+        response = Response({"ice_servers": ice_servers(request.user.pk)})
         response["Cache-Control"] = "no-store"
         return response
 

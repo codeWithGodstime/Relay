@@ -2,12 +2,13 @@
 Temporary TURN logins for calls. coturn with `use-auth-secret` accepts any username of the form `<unix expiry>:<id>`,
 and the password is base64(HMAC-SHA1(shared secret, username)). The phone never sees the shared secret, and a login
 stops working at its expiry time.
+
+coturn's user-quota counts per username, so one account gets the same username for an hour.
 """
 
 import base64
 import hashlib
 import hmac
-import secrets
 import time
 
 from django.conf import settings
@@ -15,11 +16,15 @@ from django.conf import settings
 TURN_TTL_SECONDS = 12 * 60 * 60
 
 
-def ice_servers() -> list[dict]:
+def ice_servers(user_id: int) -> list[dict]:
     if not settings.TURN_HOST:
         return []
-    # The username holds only the expiry and a random id. No phone number, user id or other account data.
-    username = f"{int(time.time()) + TURN_TTL_SECONDS}:{secrets.token_hex(8)}"
+    # The username holds only the expiry and a keyed hash, which cannot be linked to the account without the secret.
+    # The expiry is rounded up to the hour, so a login is valid 12 to 13 hours. The label keeps the hash's input
+    # apart from the password's, which starts with a digit.
+    expiry = (int(time.time()) // 3600 + 1) * 3600 + TURN_TTL_SECONDS
+    account = hmac.new(settings.TURN_SECRET.encode(), f"turn-user-id:{user_id}:{expiry}".encode(), hashlib.sha256)
+    username = f"{expiry}:{account.hexdigest()[:16]}"
     digest = hmac.new(settings.TURN_SECRET.encode(), username.encode(), hashlib.sha1).digest()
     host = settings.TURN_HOST
     return [
