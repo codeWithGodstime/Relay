@@ -6,6 +6,7 @@ import android.net.Network
 import android.os.SystemClock
 import app.relay.crypto.E2eeException
 import app.relay.data.MISSED_CALL_TEXT
+import app.relay.data.OpenedCall
 import app.relay.data.RelayRepository
 import app.relay.data.api.ApiException
 import app.relay.data.api.OWNER_CALL
@@ -97,6 +98,9 @@ class CallManager(context: Context, private val repo: RelayRepository) {
 
         /** The caller's offer, for an incoming call. */
         var offerSdp = ""
+
+        /** The offer was made under a key that a verified contact's security code does not cover. */
+        var offerBlocked = false
 
         /** By the user here for an incoming call, by the other phone's answer for an outgoing one. */
         var answered = false
@@ -280,7 +284,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         background.launch {
             val checks = runCatching {
                 Triple(
-                    repo.callBlocked(call.phone),
+                    call.offerBlocked || repo.callBlocked(call.phone),
                     repo.isSaved(call.phone),
                     if (theirName == null) name else repo.nameFor(call.phone, theirName),
                 )
@@ -461,15 +465,26 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         }
     }
 
-    /** The payload of [event], or null when it cannot be read or was here before. */
-    private fun open(call: Call, event: CallEvent): CallPayload? =
-        repo.openCall(event)?.takeIf { call.received.add(it.n) }
+    /**
+     * The payload of [event], or null when it cannot be read or was here before. Also null when it came under a changed
+     * key of a verified contact: the call is ended then, before anything of the payload is used.
+     */
+    private suspend fun open(call: Call, event: CallEvent): CallPayload? {
+        val opened = repo.openCall(event) ?: return null
+        if (opened.blocked) {
+            // Nobody answered an incoming call yet: "blocked" leaves a missed call.
+            val reason = if (!call.outgoing && !call.answered) "blocked" else "ended"
+            finish(call, codeChanged(call).takeIf { call.visible }, reason)
+            return null
+        }
+        return opened.payload.takeIf { call.received.add(it.n) }
+    }
 
     private suspend fun answeredByPeer(call: Call, event: CallEvent) {
         val peer = call.peer ?: return
         if (!call.outgoing || call.answered) return
-        val payload = repo.openCall(event) ?: return finish(call, FAILED, "ended")
-        if (!call.received.add(payload.n)) return
+        // After a changed key the call has ended already, and finishing it again does nothing.
+        val payload = open(call, event) ?: return finish(call, FAILED, "ended")
         call.reached = true
         call.answered = true
         call.phase = CallPhase.Connecting
@@ -561,10 +576,11 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         prepare(call, event.fromName)
     }
 
-    private fun incoming(event: CallEvent, offer: CallPayload, name: String): Call {
+    private fun incoming(event: CallEvent, offer: OpenedCall, name: String): Call {
         val call = newCall(event.callId, event.conversationId, event.fromPhone, name, outgoing = false)
-        call.offerSdp = offer.body.optString("sdp")
-        call.received.add(offer.n)
+        call.offerSdp = offer.payload.body.optString("sdp")
+        call.offerBlocked = offer.blocked
+        call.received.add(offer.payload.n)
         return call
     }
 
@@ -586,7 +602,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
      * Takes the other phone's call in place of this phone's own one to the same person, and answers it at once: the
      * user dialled, so wants to talk. The screen stays up.
      */
-    private suspend fun join(own: Call, event: CallEvent, offer: CallPayload) {
+    private suspend fun join(own: Call, event: CallEvent, offer: OpenedCall) {
         val call = incoming(event, offer, own.name)
         call.session = own.session
         call.saved = own.saved

@@ -48,6 +48,9 @@ class ContactException(message: String) : Exception(message)
  */
 data class ContactList(val onRelay: List<ContactPreview>, val invite: List<ContactPreview>, val discovered: Boolean)
 
+/** A call payload, and whether [RelayRepository.callBlocked] was true for its sender when it was decrypted. */
+class OpenedCall(val payload: CallPayload, val blocked: Boolean)
+
 /** Largest number of phones the server accepts in one `contacts/sync/` call. */
 const val SYNC_BATCH_SIZE = 1000
 
@@ -648,12 +651,15 @@ class RelayRepository(context: Context) {
     /**
      * Decrypts the payload of a call event. Null when it cannot be decrypted, is not a call payload, or names another
      * call or kind than the event does. An event decrypts once, so skip a handled seq before calling this.
+     *
+     * A verified contact's changed key still decrypts, so [OpenedCall.blocked] has to be looked at before the payload
+     * is used. It is read before another message can be decrypted, which could clear it again.
      */
-    fun openCall(event: CallEvent): CallPayload? {
-        val text = synchronized(decryptLock) {
-            runCatching { e2ee.decrypt(event.fromPhone, event.ciphertext) }.getOrNull()
-        } ?: return null
-        return CallPayload.parse(text)?.takeIf { it.callId == event.callId && it.kind == event.kind }
+    fun openCall(event: CallEvent): OpenedCall? = synchronized(decryptLock) {
+        val text = runCatching { e2ee.decrypt(event.fromPhone, event.ciphertext) }.getOrNull()
+        val payload = text?.let(CallPayload::parse)?.takeIf { it.callId == event.callId && it.kind == event.kind }
+        // A check that fails counts as blocked.
+        payload?.let { OpenedCall(it, runCatching { callBlocked(event.fromPhone) }.getOrDefault(true)) }
     }
 
     /**
