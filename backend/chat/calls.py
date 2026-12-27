@@ -1,0 +1,142 @@
+"""
+The calls in progress: who is in each, its state, and the events a phone has not acked yet. Call setup is libsignal
+ciphertext that is only relayed, never stored in the database or logged.
+
+Everything is in memory, like the channel layer, so this needs a single process, and a restart forgets every call.
+`calls` is read and changed only from the event loop. There are no locks, so state can change at every `await`.
+"""
+
+import asyncio
+import logging
+import time
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+from channels.db import database_sync_to_async
+from channels.layers import get_channel_layer
+
+from .realtime import user_group
+from .services import record_missed_call
+
+logger = logging.getLogger(__name__)
+
+# The phone stops ringing after 45 s. This is the backup for a caller that vanished.
+RING_SECONDS = 60
+# How long an ended call is kept, so an `end` that was not acked can be sent again.
+ENDED_KEEP_SECONDS = 60
+MAX_CALL_SECONDS = 4 * 60 * 60
+MAX_OFFERS_PER_MINUTE = 6
+# Unacked events kept for one person in one call, to protect the server's memory. `end` does not count.
+MAX_UNACKED_EVENTS = 100
+
+
+@dataclass
+class Call:
+    id: str
+    conversation: object
+    caller: object
+    callee: object
+    state: str = "ringing"  # "ringing", "answered", "ended"
+    started: float = field(default_factory=time.monotonic)
+    next_seq: dict[int, int] = field(default_factory=lambda: defaultdict(lambda: 1))  # by user id
+    unacked: dict[int, list[dict]] = field(default_factory=lambda: defaultdict(list))  # by user id
+    timer: asyncio.Task | None = None
+
+    @property
+    def conversation_id(self) -> int:
+        return self.conversation.pk
+
+    @property
+    def caller_id(self) -> int:
+        return self.caller.pk
+
+    @property
+    def callee_id(self) -> int:
+        return self.callee.pk
+
+    def age_ms(self) -> int:
+        return int((time.monotonic() - self.started) * 1000)
+
+
+calls: dict[str, Call] = {}
+
+# The event loop holds tasks weakly, so the timers are kept here until they are done.
+timer_tasks: set[asyncio.Task] = set()
+
+
+async def deliver(call: Call, user_id: int, event: dict) -> None:
+    """
+    Numbers one event for this person, keeps it until they ack it, and sends it to their sockets. `event` holds the
+    kind and what goes with it. It is queued before the first await. The event is always "from" the other person in
+    the call, also when the server made it.
+    """
+    sender = call.caller if user_id == call.callee_id else call.callee
+    item = {
+        **event,
+        "type": "call",
+        "call_id": call.id,
+        "conversation_id": call.conversation_id,
+        "seq": call.next_seq[user_id],
+        "from_phone": sender.username,
+        "from_name": sender.first_name,
+    }
+    call.next_seq[user_id] += 1
+    call.unacked[user_id].append(item)
+    await get_channel_layer().group_send(user_group(user_id), {**item, "type": "chat.call", "age_ms": call.age_ms()})
+
+
+async def finish(call: Call, reason: str, by: int | None) -> None:
+    """
+    Ends a call, once. `by` is the person who ended it, who is not told; None means the server, which tells both.
+    Everything still queued is dropped, so a phone that wakes late never rings.
+    """
+    if call.state == "ended":
+        return
+    missed = (
+        call.state == "ringing"
+        and reason not in ("declined", "unreadable", "joined")
+        and (by != call.callee_id or reason in ("busy", "blocked"))
+    )
+    call.state = "ended"
+    # A timer that is ending its own call must be left to finish.
+    if call.timer is not None and call.timer is not asyncio.current_task():
+        call.timer.cancel()
+    call.unacked.clear()
+    asyncio.get_running_loop().call_later(ENDED_KEEP_SECONDS, calls.pop, call.id, None)
+    for user_id in (call.caller_id, call.callee_id):
+        if user_id != by:
+            await deliver(call, user_id, {"kind": "end", "reason": reason})
+    # Written after the `end` is sent, so a slow or failing database does not delay it.
+    if missed:
+        try:
+            await database_sync_to_async(record_missed_call)(call.caller, call.conversation, call.callee_id)
+        except Exception:
+            logger.exception("Could not store a missed call.")
+
+
+async def expire(call: Call, seconds: float) -> None:
+    await asyncio.sleep(seconds)
+    await finish(call, "ended", None)
+
+
+def start_timer(call: Call) -> None:
+    """The limit on the state the call is in now: ringing, or answered. Replaces the earlier one."""
+    if call.timer is not None:
+        call.timer.cancel()
+    seconds = RING_SECONDS if call.state == "ringing" else MAX_CALL_SECONDS
+    call.timer = asyncio.create_task(expire(call, seconds))
+    timer_tasks.add(call.timer)
+    call.timer.add_done_callback(timer_tasks.discard)
+
+
+def pending_calls(user_id: int) -> list[dict]:
+    """The events this person has not acked, with each call's age now."""
+    return [
+        {**item, "age_ms": call.age_ms()} for call in calls.values() for item in call.unacked.get(user_id, [])
+    ]
+
+
+def ack_call(user_id: int, call_id: str, seq: int) -> None:
+    call = calls.get(call_id)
+    if call is not None and user_id in call.unacked:
+        call.unacked[user_id] = [item for item in call.unacked[user_id] if item["seq"] != seq]
