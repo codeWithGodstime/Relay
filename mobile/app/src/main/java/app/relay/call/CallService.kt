@@ -12,6 +12,8 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import app.relay.RelayApplication
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 
 /**
  * Keeps the process alive for the current call, and from the answer on, the microphone allowed. It does not hold the
@@ -44,6 +46,7 @@ class CallService : Service() {
             answering -> if (asWanted) calls.answer() else CallNotifications.post(this, call, true, alert = true)
             !asWanted -> calls.microphoneFailed()
         }
+        if (intent?.action == ANSWER) answerResult?.complete(answering && asWanted)
         return START_NOT_STICKY
     }
 
@@ -108,6 +111,9 @@ class CallService : Service() {
         private const val ANSWER = "app.relay.call.ANSWER"
         private var running: CallService? = null
 
+        /** Whether the answer that is on its way went ahead. */
+        private var answerResult: CompletableDeferred<Boolean>? = null
+
         /** Outgoing calls are made from the screen, so theirs is on from the start. */
         private fun needsMicrophone(call: CallUi?): Boolean =
             call != null && call.phase != CallPhase.Ended && (call.outgoing || call.phase != CallPhase.Incoming)
@@ -147,17 +153,26 @@ class CallService : Service() {
 
         /**
          * Answers the ringing call, with the microphone type on the service first. When that cannot be had, the call
-         * keeps ringing. From the call screen this works; from a headset, watch or car with no screen open, Android may
-         * refuse, and then the notification sounds again.
+         * keeps ringing and the notification sounds again, so that the user answers from the screen. From a headset,
+         * watch or car with no screen open, Android may refuse.
+         *
+         * The result is true when the call was answered. It comes once the service has started.
          */
-        fun answer(context: Context) {
-            val call = (context.applicationContext as RelayApplication).callManager.call.value ?: return
-            if (call.phase != CallPhase.Incoming) return
+        fun answer(context: Context): Deferred<Boolean> {
+            val result = answerResult?.takeUnless { it.isCompleted } ?: CompletableDeferred()
+            answerResult = result
+            val call = (context.applicationContext as RelayApplication).callManager.call.value
+            if (call == null || call.phase != CallPhase.Incoming) {
+                result.complete(false)
+                return result
+            }
             val granted =
                 context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             if (!granted || !start(context, ANSWER)) {
                 CallNotifications.post(context, call, running != null, alert = true)
+                result.complete(false)
             }
+            return result
         }
     }
 }

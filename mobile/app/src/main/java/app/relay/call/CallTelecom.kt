@@ -11,6 +11,7 @@ import androidx.core.telecom.CallAttributesCompat
 import androidx.core.telecom.CallControlScope
 import androidx.core.telecom.CallEndpointCompat
 import androidx.core.telecom.CallsManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,7 +75,8 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
         if (current.lost) switchHere(call)
     }
 
-    private fun start(call: CallUi): Session {
+    /** With [again], for a call that telecom had already and dropped. */
+    private fun start(call: CallUi, again: Boolean = false): Session {
         val new = Session(call.session, MutableStateFlow(State(call, null)))
         session = new
         val before = previous
@@ -109,10 +111,10 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
                 }
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
-                // Android would not take the call, for example during another one.
-                if (!added && session === new) calls.busyBySystem()
+                // Android would not take the call, for example during another one. Not so for one it had already.
+                if (!added && !again && session === new) calls.busyBySystem()
             }
-            if ((manager == null || added) && session === new && !new.disconnected) {
+            if ((manager == null || added || again) && session === new && !new.disconnected) {
                 new.lost = true
                 switchHere(new.state.value.call)
             }
@@ -120,8 +122,8 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
         return new
     }
 
-    private fun end(ended: Session) {
-        ended.state.value = ended.state.value.copy(end = calls.lastEnd)
+    private fun end(ended: Session, how: CallEnd = calls.lastEnd) {
+        ended.state.value = ended.state.value.copy(end = how)
         session = null
         previous = ended.job
         // Telecom may never answer, and the next call must not wait for it.
@@ -181,11 +183,25 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
         endpoints.cancel()
     }
 
-    /** A headset, watch or car pressed answer. When the microphone cannot be had, the call keeps ringing here. */
-    private fun answered(of: Session) {
+    /**
+     * A headset, watch or car pressed answer. When the call cannot be answered, it keeps ringing here.
+     *
+     * Telecom shows the call as answered by now (Android 14 and later), and takes that back only by dropping the call,
+     * which is what throwing from here does. So telecom is then given the call again, as one that rings.
+     */
+    private suspend fun answered(of: Session) {
         if (session !== of || of.state.value.call.phase != CallPhase.Incoming) return
-        of.answeredByTelecom = true
-        CallService.answer(context)
+        if (withTimeoutOrNull(ANSWER_MS) { CallService.answer(context).await() } == true) {
+            of.answeredByTelecom = true
+            return
+        }
+        // Over, or answered from the screen, while the service was waited for.
+        val call = of.state.value.call
+        if (session !== of || call.phase != CallPhase.Incoming) return
+        end(of, CallEnd.Local)
+        start(call, again = true)
+        // A cancellation, so that the failure ends this callback and nothing else.
+        throw CancellationException()
     }
 
     /** A button or the system ended the call. It is not told back: telecom knows. */
@@ -252,5 +268,8 @@ class CallTelecom(private val context: Context, private val calls: CallManager) 
 
     private companion object {
         const val RELEASE_MS = 3_000L
+
+        /** Telecom gives its callback 5 seconds. */
+        const val ANSWER_MS = 3_000L
     }
 }
