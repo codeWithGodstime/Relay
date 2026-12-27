@@ -56,7 +56,7 @@ class CallActivity : ComponentActivity() {
     private var askingFor by mutableStateOf<String?>(null)
 
     /**
-     * The id of the call whose notification's Answer was pressed: answered once the screen is up, which unlocking needs.
+     * The id of the call whose notification's Answer was pressed. Answered once the screen is up, as unlocking needs.
      */
     private var answerAsked: String? = null
     private var unlocking = false
