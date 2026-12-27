@@ -71,6 +71,8 @@ offer_times: dict[int, list[float]] = {}
 timer_tasks: set[asyncio.Task] = set()
 # The wake_phone tasks, kept the same way.
 push_tasks: set[asyncio.Task] = set()
+# The write_safely tasks, kept the same way.
+write_tasks: set[asyncio.Task] = set()
 # Whether this process has said that Firebase is not set up.
 push_warned = False
 
@@ -122,6 +124,18 @@ async def wake_phone(user_id: int) -> None:
         logger.warning("Could not wake a phone for a call: %s", type(exc).__name__)
 
 
+async def write_safely(write, *args) -> None:
+    """
+    A database write that nothing waits for, run as its own task. It has its own thread: Channels uses the shared
+    database thread before it hands any event to a socket, so a slow write there would hold events back.
+    """
+    try:
+        await database_sync_to_async(write, thread_sensitive=False)(*args)
+    except Exception as exc:
+        # No traceback: a database error can quote what was being written.
+        logger.warning("Could not %s: %s", write.__name__.replace("_", " "), type(exc).__name__)
+
+
 async def finish(call: Call, reason: str, by: int | None) -> None:
     """
     Ends a call, once. `by` is the person who ended it, who is not told; None means the server, which tells both.
@@ -143,14 +157,11 @@ async def finish(call: Call, reason: str, by: int | None) -> None:
     for user_id in (call.caller_id, call.callee_id):
         if user_id != by:
             await deliver(call, user_id, {"kind": "end", "reason": reason})
-    # Written after the `end` is sent, on its own thread: Channels uses the shared database thread before it hands any
-    # event to a socket, so a slow write there would hold the `end` back.
+    # Not awaited: a new offer is not delivered until the caller's previous call has finished.
     if missed:
-        try:
-            write = database_sync_to_async(record_missed_call, thread_sensitive=False)
-            await write(call.caller, call.conversation, call.callee_id)
-        except Exception:
-            logger.exception("Could not store a missed call.")
+        task = asyncio.create_task(write_safely(record_missed_call, call.caller, call.conversation, call.callee_id))
+        write_tasks.add(task)
+        task.add_done_callback(write_tasks.discard)
 
 
 async def expire(call: Call, seconds: float) -> None:
