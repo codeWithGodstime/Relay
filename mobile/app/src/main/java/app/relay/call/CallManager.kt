@@ -5,9 +5,11 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.os.SystemClock
 import app.relay.crypto.E2eeException
+import app.relay.data.MISSED_CALL_TEXT
 import app.relay.data.RelayRepository
 import app.relay.data.api.ApiException
 import app.relay.data.api.OWNER_CALL
+import app.relay.data.callDurationText
 import app.relay.data.initialsOf
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -108,6 +110,9 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         var restartOffer = 0
         var network: Network? = null
         var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+        /** The called person said no. */
+        var declined = false
     }
 
     private val context = context.applicationContext
@@ -211,6 +216,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
     }
 
     private suspend fun refuse(call: Call) {
+        call.declined = true
         finish(call, CALL_ENDED, "declined")
     }
 
@@ -433,6 +439,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
                 return
             }
         }
+        if (reason == "declined") call.declined = true
         // The other phone's limit on connecting can run out a moment before this one's.
         val gaveUp = call.answered && call.connectedAt == null &&
             SystemClock.elapsedRealtime() - call.connectingSince > CONNECT_MS - LIMITS_APART_MS
@@ -627,6 +634,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         drop(call)
         call.message = message
         if (reason == null) call.sender.stop() else sendEnd(call.sender, reason)
+        writeLine(call, endedHere = reason != null)
         if (message == null || !call.visible) {
             clear()
         } else {
@@ -655,6 +663,22 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         val owner = "$OWNER_CALL-end-${sender.callId}"
         repo.realtime.connect(owner)
         sender.end(reason).invokeOnCompletion { repo.realtime.disconnect(owner) }
+    }
+
+    /**
+     * The call's line in the chat. A call that rang here unanswered gets none: the server sends "Missed voice call" for
+     * it, as it does when the caller gave up before this phone's answer arrived.
+     */
+    private fun writeLine(call: Call, endedHere: Boolean) {
+        val connectedAt = call.connectedAt
+        val text = when {
+            connectedAt != null -> callDurationText((SystemClock.elapsedRealtime() - connectedAt) / 1000)
+            call.declined -> "Declined"
+            call.outgoing -> if (call.reached) NO_ANSWER else null
+            call.answered && (call.answerSent || endedHere) -> MISSED_CALL_TEXT
+            else -> null
+        }
+        if (text != null) repo.addCallLine(call.conversationId, call.outgoing, text)
     }
 
     // ---- The current call ------------------------------------------------------------------
