@@ -39,6 +39,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import app.relay.RelayApplication
 import app.relay.crypto.E2eeException
 import app.relay.data.SecurityInfo
 import app.relay.data.api.RealtimeEvent
@@ -108,7 +109,7 @@ private fun Throwable.userMessage(): String = when {
 @Composable
 fun RelayApp() {
     val context = LocalContext.current
-    val repo = remember { RelayRepository(context) }
+    val repo = (context.applicationContext as RelayApplication).repository
     val scope = rememberCoroutineScope()
 
     // A signed-in user goes straight to the chats, which show from the phone at once.
