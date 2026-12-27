@@ -450,6 +450,19 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         val ringFor = RING_MS - event.ageMs
         if (ringFor <= 0) return
         val live = liveCall()
+        // Both called each other at once. The call from the lower number wins.
+        if (live != null && live.outgoing && live.phone == event.fromPhone &&
+            (live.phase == CallPhase.Dialing || live.phase == CallPhase.RingingOut)
+        ) {
+            if (repo.myPhone < event.fromPhone) {
+                // Ours. The other phone drops this one, so it is not even read.
+                finished.add(event.callId)
+                return
+            }
+            val offer = repo.openCall(event)
+            if (offer == null) turnAway(event, unreadable = true) else join(live, event, offer)
+            return
+        }
         // Read even when it is turned away, so that the session stays in step.
         val offer = repo.openCall(event)
         if (offer == null || live != null) {
@@ -483,6 +496,25 @@ class CallManager(context: Context, private val repo: RelayRepository) {
             ) { _, _ -> }
             sendEnd(sender, reason)
         }
+    }
+
+    /**
+     * Takes the other phone's call in place of this phone's own one to the same person, and answers it at once: the
+     * user dialled, so wants to talk. The screen stays up.
+     */
+    private suspend fun join(own: Call, event: CallEvent, offer: CallPayload) {
+        val call = incoming(event, offer, own.name)
+        call.visible = true
+        call.answered = true
+        call.phase = CallPhase.Connecting
+        call.iceServers = own.iceServers
+        call.muted = own.muted
+        call.held = own.held
+        drop(own)
+        sendEnd(own.sender, "joined")
+        show(call)
+        startConnecting(call)
+        prepare(call)
     }
 
     // ---- Ending ----------------------------------------------------------------------------
