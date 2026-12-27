@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import app.relay.BuildConfig
 import app.relay.call.CallEvent
+import app.relay.call.CallPayload
+import app.relay.call.IceServer
 import app.relay.crypto.E2eeClient
 import app.relay.crypto.E2eeException
 import app.relay.crypto.Encrypted
@@ -588,6 +590,43 @@ class RelayRepository(context: Context) {
     }
 
     /**
+     * Sends one call event, over the socket only: a call cannot be set up without it. [payload] is encrypted for
+     * [peerPhone]; it is null for "ringing" and "end", and only "end" has a [reason]. Blocks, so call it from a
+     * background lane. Throws [RealtimeOffline], [ApiException] or [E2eeException].
+     */
+    fun sendCall(
+        conversationId: Long,
+        callId: String,
+        kind: String,
+        peerPhone: String,
+        payload: CallPayload?,
+        reason: String? = null,
+    ) {
+        val fields = JSONObject().put("conversation_id", conversationId).put("call_id", callId).put("kind", kind)
+        if (reason != null) fields.put("reason", reason)
+        if (payload == null) {
+            realtime.request("call", fields)
+            return
+        }
+        // The encrypted id and kind are copied from the request, so the two cannot differ.
+        sendEncrypted(peerPhone, payload.copy(callId = callId, kind = kind).toJson()) { message ->
+            fields.put("ciphertext", message.ciphertext).put("recipient_identity_key", message.recipientKey)
+            realtime.request("call", fields)
+        }
+    }
+
+    /**
+     * Decrypts the payload of a call event. Null when it cannot be decrypted, is not a call payload, or names another
+     * call or kind than the event does. An event decrypts once, so skip a handled seq before calling this.
+     */
+    fun openCall(event: CallEvent): CallPayload? {
+        val text = synchronized(decryptLock) {
+            runCatching { e2ee.decrypt(event.fromPhone, event.ciphertext) }.getOrNull()
+        } ?: return null
+        return CallPayload.parse(text)?.takeIf { it.callId == event.callId && it.kind == event.kind }
+    }
+
+    /**
      * Tells the server a call event was handled, without waiting for the answer. A lost ack is harmless: the event
      * comes again and is skipped.
      */
@@ -596,6 +635,22 @@ class RelayRepository(context: Context) {
             runCatching { realtime.request("call_ack", JSONObject().put("call_id", callId).put("seq", seq)) }
         }
     }
+
+    /** The STUN and TURN servers for a call. Throws [ApiException] when the server cannot be reached. */
+    fun iceServers(): List<IceServer> = api.iceServers()
+
+    /** True when [phone] is in this phone's address book. */
+    fun isSaved(phone: String): Boolean = savedName(phone) != null
+
+    /** The name to show for [phone]: the saved one, else [fallback] (their own), else the number. */
+    fun nameFor(phone: String, fallback: String): String =
+        savedName(phone) ?: fallback.ifBlank { formatNgPhone(phone) }
+
+    /** True when a verified contact's key changed and was not accepted yet, so no call may be set up with them. */
+    fun callBlocked(phone: String): Boolean = e2ee.isVerified(phone) && e2ee.hasPendingKeyChange(phone)
+
+    /** Starts a new session with [phone], after a call they could not decrypt. Blocks on the network. */
+    fun rebuildSession(phone: String) = e2ee.rebuildSession(phone)
 
     /** Removes this account from the server: messages, keys, contacts, reactions. Then forgets everything on this phone. */
     fun deleteAccount() {
