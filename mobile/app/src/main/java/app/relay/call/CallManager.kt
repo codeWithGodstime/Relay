@@ -1,6 +1,8 @@
 package app.relay.call
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.SystemClock
 import app.relay.crypto.E2eeException
 import app.relay.data.RelayRepository
@@ -98,6 +100,14 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         /** The caller's addresses that came before [peer] was made. */
         val earlyCandidates = ArrayList<JSONArray>()
         val timers = HashMap<String, Job>()
+
+        /** The server took this phone's answer. */
+        var answerSent = false
+
+        /** The `n` of the newest restart offer, or 0. */
+        var restartOffer = 0
+        var network: Network? = null
+        var networkCallback: ConnectivityManager.NetworkCallback? = null
     }
 
     private val context = context.applicationContext
@@ -288,6 +298,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
                 call.earlyCandidates.clear()
             }
         }
+        watchNetwork(call)
         if (call.outgoing) {
             val sdp = negotiate { peer.createOffer() }
             send(call, "offer", JSONObject().put("sdp", sdp))
@@ -306,9 +317,20 @@ class CallManager(context: Context, private val repo: RelayRepository) {
 
         override fun onConnected() = post { if (isLive(call)) connected(call) }
 
-        override fun onDisconnected() {}
+        override fun onDisconnected() = post {
+            if (isLive(call) && call.connectedAt != null) {
+                connectionLost(call)
+                // WebRTC often recovers by itself in a moment.
+                after(call, "restart", RESTART_AFTER_MS) { restart(call) }
+            }
+        }
 
-        override fun onFailed() {}
+        override fun onFailed() = post {
+            if (isLive(call)) {
+                if (call.connectedAt != null) connectionLost(call)
+                restart(call)
+            }
+        }
     }
 
     /** Queues one event of [call], with [body] as the part to encrypt. Returns the payload's `n`. */
@@ -322,6 +344,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
     private suspend fun sent(call: Call, kind: String, error: Exception?) {
         if (error == null) {
             if (kind == "offer") call.reached = true
+            if (kind == "answer") call.answerSent = true
             return
         }
         // The others can fail: a server that restarted knows no call, and the audio goes on without it.
@@ -337,6 +360,8 @@ class CallManager(context: Context, private val repo: RelayRepository) {
 
     private fun connected(call: Call) {
         cancel(call, "connect")
+        cancel(call, "lost")
+        cancel(call, "restart")
         if (call.connectedAt == null) call.connectedAt = SystemClock.elapsedRealtime()
         call.phase = CallPhase.Active
         publish()
@@ -376,6 +401,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
                     call.earlyCandidates.add(candidates)
                 }
             }
+            "update" -> updated(call, event)
             "end" -> endedByPeer(call, event.reason)
         }
     }
@@ -517,6 +543,79 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         prepare(call)
     }
 
+    // ---- Network changes -------------------------------------------------------------------
+
+    private suspend fun updated(call: Call, event: CallEvent) {
+        val peer = call.peer ?: return
+        val payload = open(call, event) ?: return
+        val sdp = payload.body.optString("sdp")
+        if (call.outgoing) {
+            if (payload.body.optBoolean("restart")) {
+                restart(call)
+            } else if (call.restartOffer != 0 && payload.body.optInt("for") == call.restartOffer) {
+                // An answer to an older offer is left alone.
+                quietly { negotiate { peer.acceptAnswer(sdp) } }
+            }
+        } else if (call.answered && sdp.isNotEmpty()) {
+            quietly {
+                val answer = negotiate { peer.acceptOffer(sdp) }
+                send(call, "update", JSONObject().put("sdp", answer).put("for", payload.n), restart = true)
+            }
+        }
+    }
+
+    /**
+     * Looks for a new path for the audio. Only the caller makes the offer for that, and the called phone asks for one,
+     * so the two never offer at once.
+     */
+    private suspend fun restart(call: Call) {
+        val peer = call.peer ?: return
+        if (!call.outgoing) {
+            if (call.answerSent) send(call, "update", JSONObject().put("restart", true), restart = true)
+        } else if (call.answered) {
+            quietly {
+                val sdp = negotiate { peer.createOffer(iceRestart = true) }
+                call.restartOffer = send(call, "update", JSONObject().put("sdp", sdp), restart = true)
+            }
+        }
+    }
+
+    /** A step that may fail without ending the call. The time limit on a lost connection still applies. */
+    private suspend fun quietly(step: suspend () -> Unit) {
+        try {
+            step()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+        }
+    }
+
+    private fun connectionLost(call: Call) {
+        // Counted from the first sign of trouble, however many follow.
+        if ("lost" !in call.timers) {
+            after(call, "lost", RECOVER_MS) { finish(call, "Call ended. The connection was lost.", "ended") }
+        }
+        call.phase = CallPhase.Reconnecting
+        publish()
+    }
+
+    private fun watchNetwork(call: Call) {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        // The first report is about the network in use now, which is no change.
+        call.network = connectivity.activeNetwork
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = post {
+                if (isLive(call) && network != call.network) {
+                    call.network = network
+                    // The socket is likely dead too, and the restart has to travel on it.
+                    repo.realtime.reconnectNow()
+                    restart(call)
+                }
+            }
+        }
+        connectivity.registerDefaultNetworkCallback(callback)
+        call.networkCallback = callback
+    }
+
     // ---- Ending ----------------------------------------------------------------------------
 
     /**
@@ -543,6 +642,10 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         if (finished.size > REMEMBERED_CALLS) finished.remove(finished.first())
         call.timers.values.forEach { it.cancel() }
         call.timers.clear()
+        call.networkCallback?.let {
+            context.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it)
+        }
+        call.networkCallback = null
         call.peer?.let { withContext(Dispatchers.Main) { it.close() } }
         call.peer = null
     }
@@ -637,6 +740,8 @@ class CallManager(context: Context, private val repo: RelayRepository) {
 
         /** How far apart the two phones may start counting the time to connect. */
         const val LIMITS_APART_MS = 5_000L
+        const val RECOVER_MS = 20_000L
+        const val RESTART_AFTER_MS = 3_000L
         const val ENDED_HOLD_MS = 2_000L
         const val NEGOTIATE_MS = 5_000L
         const val REMEMBERED_CALLS = 20
