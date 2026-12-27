@@ -193,7 +193,8 @@ private class Followed {
 /**
  * One conversation. Loading, empty, populated and offline states; failed sends; typing; reactions.
  * A long press (or a double tap for the heart) opens the reactions. Tapping a reaction chip toggles it.
- * [reactable] is false in group chats, where messages are not end-to-end encrypted yet.
+ * [reactable] is false in group chats, where messages are not end-to-end encrypted yet. [onCall] is null there, since
+ * only one-to-one chats have calls.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -210,6 +211,7 @@ fun ConversationScreen(
     keyChanged: Boolean,
     reactable: Boolean,
     onBack: () -> Unit,
+    onCall: (() -> Unit)?,
     onOpenSecurity: () -> Unit,
     onTyping: () -> Unit,
     onSend: (String, Long?) -> Unit,
@@ -312,6 +314,11 @@ fun ConversationScreen(
                                 )
                             }
                         }
+                    }
+                },
+                actions = {
+                    if (onCall != null) {
+                        RelayIconButton(Icons.Outlined.Phone, contentDescription = "Call $contactName", onClick = onCall)
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Background),

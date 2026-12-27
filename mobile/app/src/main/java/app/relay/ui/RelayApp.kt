@@ -10,8 +10,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.background
 import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,6 +27,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -40,6 +47,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import app.relay.RelayApplication
+import app.relay.call.CallPhase
+import app.relay.ui.call.CallActivity
 import app.relay.crypto.E2eeException
 import app.relay.data.SecurityInfo
 import app.relay.data.api.RealtimeEvent
@@ -84,11 +93,13 @@ import app.relay.ui.settings.SettingsScreen
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Onboarding: Splash, then Phone (the start screen). A new number goes on to Verify and Profile.
@@ -248,6 +259,7 @@ fun RelayApp() {
 private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDeleted: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val callManager = (context.applicationContext as RelayApplication).callManager
 
     var tab by remember { mutableStateOf(MainTab.Chats) }
     var deleting by remember { mutableStateOf(false) }
@@ -514,6 +526,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
                     deleting = deleting,
                     onDeleteAccount = {
                         deleting = true
+                        callManager.hangUp() // a call would go on without its account
                         scope.launch {
                             background { repo.deleteAccount() }
                                 .onSuccess { onAccountDeleted() }
@@ -627,6 +640,7 @@ private fun ConversationHost(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val callManager = (context.applicationContext as RelayApplication).callManager
     var state by remember { mutableStateOf(ConversationState.Loading) }
     var items by remember { mutableStateOf<List<MessagePreview>>(emptyList()) }
     // The messages missed before the chat came on screen, marked in the thread until the user replies.
@@ -737,6 +751,60 @@ private fun ConversationHost(
         }
     }
 
+    /** A call that has ended stays for a moment, and does not count. */
+    fun inCall(): Boolean = callManager.call.value.let { it != null && it.phase != CallPhase.Ended }
+
+    fun openCall() = context.startActivity(Intent(context, CallActivity::class.java))
+
+    // The microphone must be allowed before this is run.
+    fun dial() {
+        callManager.dial(chat.conversationId, chat.phone, chat.name)
+        scope.launch {
+            // The call screen closes itself when there is no call, so it opens once the call is there.
+            val started = withTimeoutOrNull(CALL_START_LIMIT_MS) {
+                callManager.call.first { it != null && it.phase != CallPhase.Ended }
+            }
+            if (started != null) openCall()
+        }
+    }
+
+    var microphoneRefused by remember { mutableStateOf(false) }
+    // After a second refusal Android answers "no" without a dialog, so the same words and link cover that too.
+    val microphoneLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) dial() else microphoneRefused = true
+    }
+    if (microphoneRefused) {
+        AlertDialog(
+            onDismissRequest = { microphoneRefused = false },
+            text = { Text("Relay needs the microphone to make a call. You can allow it in the app's settings.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        microphoneRefused = false
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            )
+                        )
+                    },
+                ) { Text("Open settings") }
+            },
+            dismissButton = { TextButton(onClick = { microphoneRefused = false }) { Text("Not now") } },
+        )
+    }
+
+    fun call() {
+        // Back to the call that is going on, with whoever it is.
+        if (inCall()) return openCall()
+        focusManager.clearFocus() // closes the keyboard, which would stay up over the call screen
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            dial()
+        } else {
+            microphoneLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     val number = if (chat.phone.isEmpty()) "Group" else formatNgPhone(chat.phone)
     val seen = when {
         presence == null -> null
@@ -765,6 +833,7 @@ private fun ConversationHost(
         reactable = chat.phone.isNotEmpty(),
         onReact = { message, emoji -> react(message, emoji) },
         onBack = onBack,
+        onCall = if (chat.phone.isEmpty()) null else ::call,
         onOpenSecurity = {
             if (chat.phone.isNotEmpty()) {
                 focusManager.clearFocus() // closes the keyboard, which would cover the security code
@@ -839,3 +908,4 @@ private const val KEY_RETRY_FIRST_MS = 2_000L
 private const val KEY_RETRY_MAX_MS = 30_000L
 private const val TYPING_TTL_MS = 6_000L
 private const val TYPING_SEND_INTERVAL_MS = 3_000L
+private const val CALL_START_LIMIT_MS = 2_000L
