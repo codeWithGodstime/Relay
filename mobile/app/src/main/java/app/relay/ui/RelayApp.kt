@@ -10,8 +10,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.background
 import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,6 +29,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -39,15 +48,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import app.relay.RelayApplication
+import app.relay.call.CallPhase
+import app.relay.ui.call.CallActivity
 import app.relay.crypto.E2eeException
 import app.relay.data.SecurityInfo
 import app.relay.data.api.RealtimeEvent
+import app.relay.data.api.OWNER_APP
 import app.relay.ui.security.SecurityScreen
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.key
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.withResumed
 import androidx.compose.runtime.mutableStateMapOf
 import app.relay.data.ChatPreview
 import app.relay.data.ContactList
@@ -79,13 +93,16 @@ import app.relay.ui.onboarding.ProfileSetupScreen
 import app.relay.ui.onboarding.SplashScreen
 import app.relay.ui.onboarding.VerifyCodeScreen
 import app.relay.ui.settings.SettingsScreen
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Onboarding: Splash, then Phone (the start screen). A new number goes on to Verify and Profile.
@@ -108,7 +125,7 @@ private fun Throwable.userMessage(): String = when {
 @Composable
 fun RelayApp() {
     val context = LocalContext.current
-    val repo = remember { RelayRepository(context) }
+    val repo = (context.applicationContext as RelayApplication).repository
     val scope = rememberCoroutineScope()
 
     // A signed-in user goes straight to the chats, which show from the phone at once.
@@ -245,6 +262,7 @@ fun RelayApp() {
 private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDeleted: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val callManager = (context.applicationContext as RelayApplication).callManager
 
     var tab by remember { mutableStateOf(MainTab.Chats) }
     var deleting by remember { mutableStateOf(false) }
@@ -269,14 +287,20 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
     var addSaving by remember { mutableStateOf(false) }
     var addError by remember { mutableStateOf<String?>(null) }
 
+    // True while a permission prompt of this shell is up, so that the notification question waits its turn.
+    var askingContacts by remember { mutableStateOf(false) }
+    var askingLocalNetwork by remember { mutableStateOf(false) }
+
     // Any answer to the permission prompt bumps the key: a grant syncs, a denial shows the no-permission state.
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        askingContacts = false
         contactsKey++
     }
 
     // A new account is asked for contacts access straight away.
     LaunchedEffect(Unit) {
         if (freshAccount && !hasContactsPermission(context)) {
+            askingContacts = true
             permissionLauncher.launch(Manifest.permission.READ_CONTACTS)
         }
     }
@@ -284,16 +308,59 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
     // Without local network access the app cannot reach the backend, so the chats stay offline. Ask once
     // the shell opens; a grant reloads the chats at once (the chats also retry on their own).
     val localNetworkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        askingLocalNetwork = false
         reloadKey++
     }
     LaunchedEffect(Unit) {
-        if (needsLocalNetworkPermission(context)) localNetworkLauncher.launch(LOCAL_NETWORK_PERMISSION)
+        if (needsLocalNetworkPermission(context)) {
+            askingLocalNetwork = true
+            localNetworkLauncher.launch(LOCAL_NETWORK_PERMISSION)
+        }
+    }
+
+    // Notifications are asked for once, ever, after the other prompts and with the reason first. Android 12 and older
+    // allow them without asking. This has to stay below the effects above, which say that they are asking.
+    val uiPrefs = remember { context.getSharedPreferences(UI_PREFS, Context.MODE_PRIVATE) }
+    var explainNotifications by remember { mutableStateOf(false) }
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    val screenLifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(askingContacts, askingLocalNetwork) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || askingContacts || askingLocalNetwork) {
+            return@LaunchedEffect
+        }
+        // Not resumed while a permission dialog is still over the screen.
+        screenLifecycle.withResumed {
+            explainNotifications = !uiPrefs.getBoolean(KEY_ASKED_NOTIFICATIONS, false) &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        }
+    }
+    if (explainNotifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        fun answered() {
+            explainNotifications = false
+            uiPrefs.edit().putBoolean(KEY_ASKED_NOTIFICATIONS, true).apply()
+        }
+        AlertDialog(
+            onDismissRequest = ::answered,
+            text = { Text("So you know when someone calls or you miss a call.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        answered()
+                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    },
+                ) { Text("Continue") }
+            },
+            dismissButton = { TextButton(onClick = ::answered) { Text("Not now") } },
+        )
     }
 
     // Real-time: the socket is open while signed in and drives every update here. Nothing polls.
+    // Each window holds it under its own name. An old window can be destroyed after its replacement has connected,
+    // and must give up only its own hold.
+    val socketOwner = remember { "$OWNER_APP-${UUID.randomUUID()}" }
     DisposableEffect(Unit) {
-        repo.realtime.connect()
-        onDispose { repo.realtime.disconnect() }
+        repo.realtime.connect(socketOwner)
+        onDispose { repo.realtime.disconnect(socketOwner) }
     }
 
     // Chat previews come from the phone's store, newest chat first.
@@ -366,6 +433,8 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
     // Keeps this phone's encryption keys on the server. They go first, because nobody can message this account
     // until they are there: retried with a growing wait until it works. Then the phone model is recorded (a failure
     // there is retried next launch). Pre-keys are topped up again when the server reports they are running low.
+    // Last, an empty push token says that this app can take calls; without it callers are told it is too old. It is
+    // retried on its own, so a failure does not upload the keys again.
     LaunchedEffect(Unit) {
         var wait = KEY_RETRY_FIRST_MS
         while (background { repo.maintainKeys() }.isFailure) {
@@ -373,6 +442,11 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
             wait = minOf(wait * 2, KEY_RETRY_MAX_MS)
         }
         background { repo.registerDevice() }
+        wait = KEY_RETRY_FIRST_MS
+        while (background { repo.uploadPushToken("") }.isFailure) {
+            delay(wait)
+            wait = minOf(wait * 2, KEY_RETRY_MAX_MS)
+        }
     }
 
     // Loads conversations and previews for the chats tab. A failure shows the offline banner and retries;
@@ -501,6 +575,7 @@ private fun MainShell(repo: RelayRepository, freshAccount: Boolean, onAccountDel
                     deleting = deleting,
                     onDeleteAccount = {
                         deleting = true
+                        callManager.hangUp() // a call would go on without its account
                         scope.launch {
                             background { repo.deleteAccount() }
                                 .onSuccess { onAccountDeleted() }
@@ -614,6 +689,7 @@ private fun ConversationHost(
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val callManager = (context.applicationContext as RelayApplication).callManager
     var state by remember { mutableStateOf(ConversationState.Loading) }
     var items by remember { mutableStateOf<List<MessagePreview>>(emptyList()) }
     // The messages missed before the chat came on screen, marked in the thread until the user replies.
@@ -724,6 +800,60 @@ private fun ConversationHost(
         }
     }
 
+    /** A call that has ended stays for a moment, and does not count. */
+    fun inCall(): Boolean = callManager.call.value.let { it != null && it.phase != CallPhase.Ended }
+
+    fun openCall() = context.startActivity(Intent(context, CallActivity::class.java))
+
+    // The microphone must be allowed before this is run.
+    fun dial() {
+        callManager.dial(chat.conversationId, chat.phone, chat.name)
+        scope.launch {
+            // The call screen closes itself when there is no call, so it opens once the call is there.
+            val started = withTimeoutOrNull(CALL_START_LIMIT_MS) {
+                callManager.call.first { it != null && it.phase != CallPhase.Ended }
+            }
+            if (started != null) openCall()
+        }
+    }
+
+    var microphoneRefused by remember { mutableStateOf(false) }
+    // After a second refusal Android answers "no" without a dialog, so the same words and link cover that too.
+    val microphoneLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) dial() else microphoneRefused = true
+    }
+    if (microphoneRefused) {
+        AlertDialog(
+            onDismissRequest = { microphoneRefused = false },
+            text = { Text("Relay needs the microphone for calls. Allow it in settings.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        microphoneRefused = false
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            )
+                        )
+                    },
+                ) { Text("Open settings") }
+            },
+            dismissButton = { TextButton(onClick = { microphoneRefused = false }) { Text("Not now") } },
+        )
+    }
+
+    fun call() {
+        // Back to the call that is going on, with whoever it is.
+        if (inCall()) return openCall()
+        focusManager.clearFocus() // closes the keyboard, which would stay up over the call screen
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            dial()
+        } else {
+            microphoneLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     val number = if (chat.phone.isEmpty()) "Group" else formatNgPhone(chat.phone)
     val seen = when {
         presence == null -> null
@@ -752,6 +882,7 @@ private fun ConversationHost(
         reactable = chat.phone.isNotEmpty(),
         onReact = { message, emoji -> react(message, emoji) },
         onBack = onBack,
+        onCall = if (chat.phone.isEmpty()) null else ::call,
         onOpenSecurity = {
             if (chat.phone.isNotEmpty()) {
                 focusManager.clearFocus() // closes the keyboard, which would cover the security code
@@ -826,3 +957,7 @@ private const val KEY_RETRY_FIRST_MS = 2_000L
 private const val KEY_RETRY_MAX_MS = 30_000L
 private const val TYPING_TTL_MS = 6_000L
 private const val TYPING_SEND_INTERVAL_MS = 3_000L
+private const val CALL_START_LIMIT_MS = 2_000L
+/** What the screens remember on this phone. Apart from the session, which goes with the account. */
+private const val UI_PREFS = "relay_ui"
+private const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"

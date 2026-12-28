@@ -7,8 +7,24 @@
          computer) until the user allows it. Requested at runtime from the main shell. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Voice calls. The microphone is asked for on the first call. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- The notifications of a call: ringing over the lock screen, with the ringtone and vibration. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Turns the screen off while the phone is at the ear. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- The service that keeps a call going with no screen open. MANAGE_OWN_CALLS is what its "phoneCall" type
+         asks for. -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 
     <application
+        android:name=".RelayApplication"
         android:label="Relay"
         android:supportsRtl="true"
         android:usesCleartextTraffic="true"
@@ -22,6 +38,20 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Shown over the lock screen, in a task of its own, so it never leads to the chats. -->
+        <activity
+            android:name=".ui.call.CallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="app.relay.call" />
+        <service
+            android:name=".call.CallService"
+            android:exported="false"
+            android:foregroundServiceType="phoneCall|microphone" />
+        <receiver
+            android:name=".call.CallActionReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

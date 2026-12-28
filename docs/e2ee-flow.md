@@ -11,6 +11,9 @@ Code:
 - Server: `backend/chat/views.py` (`SignalIdentityView`, `OneTimePreKeyUploadView`,
   `PreKeyStatusView`, `PreKeyBundleView`, `TypingView`), models `SignalIdentity`, `OneTimePreKey`,
   `TypingState`.
+- Calls: phone `mobile/app/src/main/java/app/relay/call/` (`CallManager.kt`, `CallPeer.kt`,
+  `CallSender.kt`, `CallEvents.kt`, `CallService.kt`, `CallNotifications.kt` with `CallActionReceiver`, `CallTelecom.kt`),
+  and `mobile/app/src/main/java/app/relay/ui/call/` (`CallActivity.kt`, `CallScreen.kt`). Server `backend/chat/calls.py`, `turn.py`, `push.py`.
 
 ## 1. The keys each phone makes
 
@@ -157,6 +160,11 @@ changes when either key changes.
 - **Key changed, contact not verified.** The new key is used at once and the chat shows a "security code changed" note.
 - **Key changed, contact verified.** The new key is kept as *pending*. Their messages can be read, but sending is
   refused until the user accepts the new code on the security screen. Accepting clears the verified mark.
+- **Which key counts.** For a verified contact the phone judges each received message by the identity key of the
+  libsignal session that decrypted it, not by the key written in the message, which is not authenticated in a pre-key
+  message. A session on another key leaves that key pending. A message or reaction is still shown, with the warning. A
+  call event is not used at all, readable or not: it ends the current call, and an offer is turned away as `blocked`.
+  A later message on a session with the verified key removes the pending mark again.
 - **Thread note.** When a key changes, the server stores a `key_changed` event in each one-to-one thread that has messages.
   It has no ciphertext. Both people get it as a delivery, so both phones show the note. The changed account's phone
   says "Your security code changed"; the contact's phone says "<name>'s security code changed".
@@ -210,6 +218,76 @@ while a socket of its is active (`chat/presence.py`, in memory, one process). A 
 vanishes is noticed when the server's pings go unanswered, in under a minute. The time is stored in `Profile.last_seen_at`.
 Only people who share a one-to-one chat with at least one message see each other's presence.
 
+## 6g. Voice calls
+
+Calls are one-to-one only. The audio is WebRTC. Its setup (the offer, the answer and the network
+addresses) travels as libsignal ciphertext over the same WebSocket, using the session from section 3 onward.
+The server relays that ciphertext and holds it in memory (`backend/chat/calls.py`). Nothing about a call
+is written to the database, except the missed-call line below.
+
+Setup events, sent as the `call` request with `conversation_id`, `call_id` (a UUID the caller's phone made) and `kind`:
+
+| Kind | Sent by | Encrypted | What it carries |
+|---|---|---|---|
+| `offer` | caller | yes | WebRTC offer |
+| `ringing` | called phone | no | Sent once the offer is read and the call is shown |
+| `answer` | called phone | yes | WebRTC answer |
+| `ice` | both | yes | Addresses, batched for about 200 ms |
+| `update` | both | yes | New offer or answer after a network change, or a request to restart |
+| `end` | both | no | `reason` in the clear: `ended`, `declined`, `busy`, `unreadable`, `blocked` or `joined` |
+
+- **Inside the ciphertext** is JSON with `call_id`, `kind`, a counter `n` (per phone, per call) and the body
+  (`sdp`, `candidates`, or `restart`). The receiver reads `call_id` and `kind` from the decrypted text and drops the
+  event if either differs from the clear fields the server sent.
+- **Repeats.** The server numbers each event to a phone with `seq`. The phone checks `call_id` and `seq` before it
+  decrypts, so a repeat is skipped and never decrypted twice (a message decrypts only once, as in section 5). It sends
+  `call_ack` after each event, also a skipped one. Unacked events come again on `resume`.
+- **Repeated sends.** If a send gets no answer, the phone sends the same event again with the same `call_id` and
+  payload counter. A repeated `answer` is acked and does nothing, and so is an `end` for an ended call.
+- **Both call at once.** The call from the lower phone number wins. The other phone drops its own call with
+  `joined` and answers the winner's offer.
+- **Unreadable.** If the called phone cannot decrypt the offer, it sends `end` with `unreadable`, and nothing rings.
+  The caller rebuilds its session with that contact and dials once more, under a new `call_id`. A second failure ends
+  the call. `unreadable` never creates a missed call.
+- **Network change.** When the phone's default network changes, it reconnects its socket and asks for a restart. Only
+  the caller makes the new offer (an ICE restart): the called phone sends `update` with `restart`, and the caller
+  sends an offer. The called phone answers it. When the connection drops, a restart follows after 3 seconds (at once if
+  it fails). If it has not recovered after 20 seconds, the call ends with "Call ended. The connection was lost."
+- **Hold.** When Android puts a call on hold, for example for a mobile call, the phone sends and plays no audio and
+  shows "On hold" with a Resume button. Resume asks Android's telecom system first, and the call stays held if it
+  refuses. Hold is local: the other phone and the server are told nothing.
+- **Keys in the call.** WebRTC encrypts the audio with DTLS-SRTP. Each call has its own PeerConnection and certificate,
+  and the certificate's fingerprint is in the SDP. The SDP travels only inside the ciphertext, so the server cannot
+  swap the fingerprint and listen in. There is no unencrypted fallback: if encryption fails, the call does not start.
+- **Direct or relayed.** A contact saved in this phone's address book may connect directly, using STUN and TURN.
+  Anyone else (not saved, or no contacts permission) gets relay (TURN) addresses only, and the SDP carries only those, so the
+  other person never sees this phone's address. The called phone looks its own addresses up while it rings, from the
+  STUN and TURN server only, so that an answered call connects sooner. It sends the caller none of them, and does not
+  use the caller's, until the user answers.
+- **Audio.** Opus with `cbr=1`, `usedtx=0`, FEC on, and `maxaveragebitrate=24000` (about 24 kbps), set in both the
+  offer and the answer. A constant rate keeps packet sizes from showing when someone speaks.
+- **Limits.** Ringing lasts 45 seconds on the phone and 60 seconds on the server, which is only a backup for a caller
+  that vanished. A call lasts at most 4 hours. Each account may make 6 offers a minute. An encrypted event may be at most
+  64,000 characters. A new offer from a caller ends that caller's previous call.
+- **Missed calls.** The server stores a `missed_call` event for the called person when a call that was still ringing
+  ends by the caller, by the timer, or by a `busy` or `blocked` reason. It is a `Message` with `kind="missed_call"`
+  and no ciphertext, delivered only to the called person, in the same way as the `key_changed` note, so a phone that
+  was off still gets it. `declined`, `unreadable` and `joined` create none. Each phone also writes a call line in the chat.
+
+Limits:
+
+- **One process.** Call records are in memory, like presence, so the server must run as one process. A restart forgets
+  every call in progress, and their setup and `end` events can no longer be relayed. Audio does not go through the
+  server, so a call already connected keeps its audio.
+- **WebRTC logs.** The WebRTC native library writes its own lines to the phone's system log. They hold ICE passwords,
+  ports and shortened addresses, but no SDP. This library version cannot switch that off, even though the Java-side
+  logger is silenced.
+- **Ringing when closed is not built.** A call rings while Relay's process runs with its socket open, also in the
+  background. The server sends a content-free Firebase push (`{"type": "call"}`) when `RELAY_FIREBASE_CREDENTIALS` is
+  set, but the phone does not receive it yet, so a call does not ring when the app is closed.
+- **Not run on phones.** No call has been tested between two phones yet.
+- **First call.** A first call in a new chat makes the chat visible to the called person, as a first message does.
+
 ## 7. What the server can and cannot read
 
 It can read: phone numbers, who messages whom and when, message sizes, typing times, when each person
@@ -220,6 +298,17 @@ A sender's trust in a key comes from the server: it uses the key the server give
 the server, or can pass the code step for a number, could present their own key and receive new and undelivered messages.
 The contact sees the "security code changed" note, and a verified contact is protected from this.
 
+For calls, the server can also read who calls whom, when, how long the call lasted, whether it was answered, why
+it ended, and the missed calls it stored. It sees the size and timing of each call event, but not the offer, the
+answer or the addresses, and not the audio.
+
+- **TURN server (coturn on the droplet, also the STUN server).** It sees both phones' IP addresses and ports and the
+  traffic of each relayed call. A saved contact's direct call still asks it for addresses over
+  STUN, so it sees those too. Its logins carry only an expiry time and a keyed hash of the account id and that expiry, never a phone number or the id itself. Without the TURN secret, which the backend and coturn hold, the hash cannot be linked to an account.
+  Relayed audio is DTLS-SRTP encrypted, so it cannot hear the call.
+- **Google (Firebase).** It sees that a push went to one phone's token, and when. The push holds only
+  `{"type": "call"}`, so it does not see the caller, the number or the call id. The phone side of this is not built yet.
+
 ## 8. Known gaps (not built yet)
 
 - **History on a new phone.** No backup or device transfer. A new phone starts empty.
@@ -229,6 +318,8 @@ The contact sees the "security code changed" note, and a verified contact is pro
 - **Group chats.** Not encrypted. Sending to a group is refused.
 - **Multi-device.** One device per account. A new install replaces the identity.
 - **Metadata.** The server sees who talks to whom. Sealed sender is not used.
+- **Voice calls.** Ringing when the app is closed (the Firebase push on the phone) is not built yet. Calls live in
+  one server process and are lost on restart (section 6g).
 
 ## 9. How it was checked
 

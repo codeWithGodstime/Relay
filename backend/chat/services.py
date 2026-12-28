@@ -11,7 +11,13 @@ from django.db import transaction
 
 from .models import Conversation, IdentityChange, Message, MessageDelivery, ReactionDelivery, SignalIdentity
 from .presence import introduce
-from .realtime import message_wire_id, notify_message, notify_reaction, reaction_wire_id
+from .realtime import (
+    message_wire_id,
+    notify_conversation,
+    notify_message,
+    notify_reaction,
+    reaction_wire_id,
+)
 from .serializers import MessageSerializer
 
 # Most pending deliveries returned in one catch-up, over REST or the socket.
@@ -85,6 +91,36 @@ def store_message(user, conversation: Conversation, ciphertext: str, reply_to_id
     if first and not conversation.is_group:
         introduce(conversation)
     return message
+
+
+def show_chat(conversation: Conversation) -> None:
+    """
+    Makes a one-to-one chat that began with a call visible, as a first message does. Only the caller that changes the
+    row announces it, so two calls at once do it once. A chat deleted meanwhile has no row, so nothing happens.
+    """
+    if Conversation.objects.filter(pk=conversation.pk, has_messages=False).update(has_messages=True):
+        introduce(conversation)
+        notify_conversation(conversation)
+
+
+def record_missed_call(caller, conversation: Conversation, callee_id: int) -> None:
+    """
+    Stores a missed call as an event for the callee only, with no ciphertext. It runs on a worker thread after the
+    call rang out, so the rows are read again here: if the conversation, caller or callee was deleted meanwhile,
+    nothing is stored.
+    """
+    with transaction.atomic():
+        live = (
+            Conversation.objects.filter(pk=conversation.pk, participants=caller.pk)
+            .filter(participants=callee_id)
+            .first()
+        )
+        if live is None:
+            return
+        message = Message.objects.create(conversation=live, sender_id=caller.pk, ciphertext="", kind="missed_call")
+        MessageDelivery.objects.create(message=message, recipient_id=callee_id)
+    show_chat(live)
+    notify_message(message)
 
 
 def send_message(user, conversation: Conversation, ciphertext, reply_to_id, client_id=None, identity_key=None) -> dict:

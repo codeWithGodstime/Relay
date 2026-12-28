@@ -17,6 +17,7 @@ from .models import (
     Device,
     MessageDelivery,
     OneTimePreKey,
+    PushToken,
     SignalIdentity,
     TypingState,
 )
@@ -52,6 +53,7 @@ from .serializers import (
     OneTimePreKeyUploadSerializer,
     OtpRequestSerializer,
     OtpVerifySerializer,
+    PushTokenSerializer,
     ReactionWriteSerializer,
     RegisterSerializer,
     SignalIdentitySerializer,
@@ -59,6 +61,7 @@ from .serializers import (
     StartConversationSerializer,
     UserSerializer,
 )
+from .turn import ice_servers
 
 User = get_user_model()
 
@@ -177,6 +180,40 @@ class DeviceListView(generics.ListCreateAPIView):
             device.save(update_fields=["last_seen_at"])
         code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
         return Response(DeviceSerializer(device).data, status=code)
+
+
+class PushTokenView(generics.GenericAPIView):
+    """
+    PUT stores this phone's push token, which wakes it for a call. A blank token means the phone supports calls but
+    has none right now. One phone, one account: a non-blank token held by another account is removed from that account.
+    """
+
+    serializer_class = PushTokenSerializer
+    permission_classes = [IsAuthenticated]
+
+    def put(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        token = serializer.validated_data["token"]
+        with transaction.atomic():
+            if token:
+                PushToken.objects.filter(token=token).exclude(user=request.user).delete()
+            PushToken.objects.update_or_create(user=request.user, defaults={"token": token})
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class IceServersView(generics.GenericAPIView):
+    """
+    GET returns the TURN and STUN addresses with a temporary login, valid 12 to 18 hours. An empty list means TURN is not
+    set up on this server. Never cached.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, *args, **kwargs):
+        response = Response({"ice_servers": ice_servers(request.user.pk)})
+        response["Cache-Control"] = "no-store"
+        return response
 
 
 class ContactListCreateView(generics.ListCreateAPIView):

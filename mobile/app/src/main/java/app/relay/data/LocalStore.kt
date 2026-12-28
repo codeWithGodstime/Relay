@@ -23,6 +23,12 @@ const val NOTE_SENDER = 0L
 /** The sender id of the note for this phone's own key change (its account moved to a new phone). */
 const val NOTE_SELF_SENDER = -1L
 
+/** The sender id of a call line about an incoming call that this phone wrote itself: the caller's id is not known. */
+const val CALL_PEER_SENDER = -2L
+
+/** The [StoredMessage.kind] of a line about a voice call. It is never sent, replied to or reacted to. */
+const val CALL_KIND = "call"
+
 /**
  * A message this phone has stored, already decrypted. [text] is a placeholder when it could not be read.
  * [localId] is set only on messages this phone sent: it is the id the message had before the server numbered it,
@@ -41,6 +47,8 @@ data class StoredMessage(
     val peerPhone: String? = null,
     /** False for a received message until its chat is opened. */
     val seen: Boolean = true,
+    /** "message", or "call" for a line about a voice call, whose [text] is what the thread shows. */
+    val kind: String = "message",
 )
 
 /**
@@ -54,7 +62,7 @@ data class StoredReaction(val messageId: Long, val userId: Long, val emoji: Stri
  * so this database is the only history there is. It also holds the outbox: messages typed here that are not
  * delivered yet. It is wiped on sign-out and when another account signs in.
  */
-class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "relay.db", null, 3) {
+class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext, "relay.db", null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -68,7 +76,8 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
                 "local_id INTEGER, " +
                 "state INTEGER NOT NULL DEFAULT 0, " +
                 "peer_phone TEXT, " +
-                "seen INTEGER NOT NULL DEFAULT 1)",
+                "seen INTEGER NOT NULL DEFAULT 1, " +
+                "kind TEXT NOT NULL DEFAULT 'message')",
         )
         db.execSQL("CREATE INDEX messages_by_conversation ON messages (conversation_id, created_at_ms)")
         db.execSQL(
@@ -81,7 +90,10 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
         )
     }
 
-    /** Version 2 adds the outbox columns, version 3 the seen flag. The history is kept, and counts as seen. */
+    /**
+     * Version 2 adds the outbox columns, version 3 the seen flag, version 4 the kind. The history is kept, counts as
+     * seen, and is all messages.
+     */
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE messages ADD COLUMN local_id INTEGER")
@@ -89,6 +101,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
             db.execSQL("ALTER TABLE messages ADD COLUMN peer_phone TEXT")
         }
         if (oldVersion < 3) db.execSQL("ALTER TABLE messages ADD COLUMN seen INTEGER NOT NULL DEFAULT 1")
+        if (oldVersion < 4) db.execSQL("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'message'")
     }
 
     fun message(id: Long): StoredMessage? = readableDatabase
@@ -119,6 +132,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
         put("state", message.state)
         if (message.peerPhone == null) putNull("peer_phone") else put("peer_phone", message.peerPhone)
         put("seen", if (message.seen) 1 else 0)
+        put("kind", message.kind)
     }
 
     private fun Cursor.toMessage() = StoredMessage(
@@ -132,6 +146,7 @@ class LocalStore(context: Context) : SQLiteOpenHelper(context.applicationContext
         state = getInt(getColumnIndexOrThrow("state")),
         peerPhone = if (isNull(getColumnIndexOrThrow("peer_phone"))) null else getString(getColumnIndexOrThrow("peer_phone")),
         seen = getInt(getColumnIndexOrThrow("seen")) != 0,
+        kind = getString(getColumnIndexOrThrow("kind")),
     )
 
     /**

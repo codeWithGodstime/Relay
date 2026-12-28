@@ -2,6 +2,7 @@ package app.relay.data.api
 
 import android.util.Base64
 import android.util.Log
+import app.relay.call.CallEvent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -96,18 +97,26 @@ sealed class RealtimeEvent {
     data object KeysLow : RealtimeEvent()
 }
 
+/** The signed-in screens are open. Each window adds its own suffix. */
+const val OWNER_APP = "app"
+
+/** A call is ringing or running, which can be with no screen open. */
+const val OWNER_CALL = "call"
+
 /** The socket is not open, so the caller should use the REST call instead. */
 class RealtimeOffline : Exception("Not connected.")
 
 /**
- * One WebSocket to `/ws/chat/` for as long as the app is signed in. It carries everything live:
+ * One WebSocket to `/ws/chat/` for as long as something needs it (see [connect]). It carries everything live:
  *  - server to phone: pushed events (messages, reactions, typing, key stock, revoked sign-in);
  *  - phone to server: requests with an answer (send, react, unreact, retry, resend) and typing state.
  * Nothing here polls. The socket authenticates once, when it opens (same Basic header as REST).
  *
- * It reconnects with a growing delay (1 s up to 30 s) until [disconnect] is called, and at once on [reconnectNow]
+ * It reconnects with a growing delay (1 s up to 30 s) while it has an owner, and at once on [reconnectNow]
  * (the app came back to the front, or a network appeared). On each open it asks for
  * every pending delivery. A refused sign-in (4401) is not retried.
+ *
+ * Call events go to [onCall] only, never to [events], whose buffer can drop items. They are not acked here.
  *
  * A message or reaction is stored by [onDelivery] before it is shown and before it is acked. If storing fails,
  * nothing is acked and the server sends it again on the next connect. The same goes for a message this phone
@@ -122,6 +131,11 @@ class RealtimeClient(
      * [RealtimeEvent.IdentityChanged], before any message that follows it; that one is acked by the callee later.
      */
     private val onDelivery: (RealtimeEvent) -> Boolean,
+    /**
+     * Gets each call event, on the socket's thread and in the order they arrive, so it must not block. Whoever handles
+     * the event acks it with `call_ack`.
+     */
+    private val onCall: (CallEvent) -> Unit,
 ) {
 
     private val client = OkHttpClient.Builder()
@@ -136,8 +150,10 @@ class RealtimeClient(
     @Volatile
     private var socket: WebSocket? = null
 
-    @Volatile
-    private var wanted = false
+    /** Who needs the socket open right now: [OWNER_APP], [OWNER_CALL]. Guarded by the lock. */
+    private val owners = mutableSetOf<String>()
+
+    private val wanted: Boolean get() = owners.isNotEmpty()
 
     @Volatile
     private var connected = false
@@ -152,12 +168,15 @@ class RealtimeClient(
     private val pending = ConcurrentHashMap<String, CompletableFuture<JSONObject>>()
     private val nextRequestId = AtomicLong(1)
 
-    /** Opens the socket and keeps it open until [disconnect]. Safe to call more than once. */
+    /**
+     * Adds [owner]. The first owner opens the socket, which stays open until the last one calls [disconnect]. Safe to
+     * call more than once. With an owner already there it opens only when there is no socket and none is due: the
+     * last open had no sign-in, or the server refused it.
+     */
     @Synchronized
-    fun connect() {
-        if (wanted) return
-        wanted = true
-        open()
+    fun connect(owner: String) {
+        owners.add(owner)
+        if (socket == null && reconnectJob?.isActive != true) open()
     }
 
     /** Call when the app comes to the front or leaves it. Told to the server now, or when the socket opens. */
@@ -221,16 +240,29 @@ class RealtimeClient(
         open()
     }
 
+    /** Removes [owner]. The socket closes when no owner is left. Does nothing for an owner that is not there. */
     @Synchronized
-    fun disconnect() {
-        wanted = false
+    fun disconnect(owner: String) {
+        if (owners.remove(owner) && owners.isEmpty()) close()
+    }
+
+    /** Closes the socket whoever owns it, for when the account is gone. */
+    @Synchronized
+    fun disconnectAll() {
+        owners.clear()
+        foreground = false // the next account says so itself
+        close()
+    }
+
+    /** Closes the socket and leaves nothing behind for the next one. Holds the lock. */
+    private fun close() {
         connected = false
         reconnectJob?.cancel()
         reconnectJob = null
+        backoffMs = MIN_BACKOFF_MS
         socket?.close(NORMAL_CLOSURE, "signed out")
         socket = null
-        pending.values.forEach { it.completeExceptionally(RealtimeOffline()) }
-        pending.clear()
+        failPending() // also says Disconnected, so who was online is forgotten
     }
 
     /** True when the socket is open and the typing state was handed to it. */
@@ -338,6 +370,7 @@ class RealtimeClient(
                     // Answers to requests. Resume answers have no waiting caller, so they are simply dropped.
                     pending[json.optString("id")]?.complete(json)
                 }
+                "call" -> parseCall(json)?.let { runCatching { onCall(it) } }
                 else -> parse(json)?.let { event ->
                     if (event is RealtimeEvent.IdentityChanged) {
                         runCatching { onDelivery(event) }
@@ -380,6 +413,22 @@ class RealtimeClient(
         pending.values.forEach { it.completeExceptionally(RealtimeOffline()) }
         pending.clear()
         _events.tryEmit(RealtimeEvent.Disconnected)
+    }
+
+    private fun parseCall(json: JSONObject): CallEvent? = try {
+        CallEvent(
+            callId = json.getString("call_id"),
+            conversationId = json.getLong("conversation_id"),
+            kind = json.getString("kind"),
+            seq = json.getInt("seq"),
+            fromPhone = json.getString("from_phone"),
+            fromName = json.getString("from_name"),
+            ageMs = json.getLong("age_ms"),
+            ciphertext = if (json.isNull("ciphertext")) "" else json.getString("ciphertext"),
+            reason = if (json.isNull("reason")) "" else json.getString("reason"),
+        )
+    } catch (e: Exception) {
+        null
     }
 
     private fun parse(json: JSONObject): RealtimeEvent? = try {

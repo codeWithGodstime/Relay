@@ -43,6 +43,12 @@ class E2eeException(message: String) : Exception(message)
 data class Encrypted(val ciphertext: String, val recipientKey: String)
 
 /**
+ * One decrypted text. [trusted] is false when the contact is verified and the session that decrypted it is not on the
+ * verified key. Such a text may come from someone else than the contact.
+ */
+class Decrypted(val text: String, val trusted: Boolean)
+
+/**
  * Signal Protocol for 1:1 chats, built on libsignal. The server relays and stores ciphertext only.
  *
  * Every public method runs under one lock. A session is read, advanced and saved in several steps,
@@ -172,9 +178,13 @@ class E2eeClient(context: Context, private val api: RelayApi) {
      * Decrypts one envelope from [peerPhone]. Returns the text, or null when it is not readable here
      * (not an envelope, a key we do not have, or a message that was already decrypted).
      * Callers must cache the result: a message decrypts once.
+     *
+     * A verified contact is judged by the key of the session that decrypted, never by the pending mark alone: the
+     * identity key written in a pre-key message is not authenticated, so a message on someone else's session can name
+     * the contact's real key and clear the mark. When the session is on another key, the mark is put back for it.
      */
     @Synchronized
-    fun decrypt(peerPhone: String, ciphertext: String): String? {
+    fun decrypt(peerPhone: String, ciphertext: String): Decrypted? {
         val envelope = MessageEnvelope.unwrap(ciphertext) ?: return null
         val address = SignalProtocolAddress(peerPhone, DEVICE_ID)
         val cipher = SessionCipher(store, address)
@@ -193,7 +203,21 @@ class E2eeClient(context: Context, private val api: RelayApi) {
         } catch (e: Exception) {
             return null
         }
-        return String(plain, StandardCharsets.UTF_8)
+        // libsignal leaves the session that decrypted as the current one, also when it was an archived one.
+        val trusted = try {
+            val verified = store.verifiedIdentity(peerPhone)
+            if (verified == null) {
+                true
+            } else {
+                val used = store.loadSession(address).remoteIdentityKey
+                // For a key that is not the verified one, this records it as pending again.
+                store.isTrustedIdentity(address, used, IdentityKeyStore.Direction.RECEIVING)
+                used == verified
+            }
+        } catch (e: Exception) {
+            false
+        }
+        return Decrypted(String(plain, StandardCharsets.UTF_8), trusted)
     }
 
     // ---- Safety numbers ------------------------------------------------------------------

@@ -9,6 +9,9 @@
 # The rustls platform verifier is also reached from native code.
 -keep class org.rustls.** { *; }
 
+# WebRTC, for calls, is used from both sides of JNI.
+-keep class org.webrtc.** { *; }
+
 # Warnings only: libraries reference optional classes that Android does not ship.
 -dontwarn org.signal.libsignal.**
 -dontwarn org.rustls.**

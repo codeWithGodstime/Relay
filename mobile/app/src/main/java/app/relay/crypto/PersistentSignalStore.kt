@@ -156,6 +156,11 @@ class PersistentSignalStore(context: Context) : SignalProtocolStore {
         return true
     }
 
+    /** The key the user checked in person for [phone], or null when they did not verify this contact. */
+    @Synchronized
+    fun verifiedIdentity(phone: String): IdentityKey? =
+        prefs.getString(VERIFIED_PREFIX + peerKey(phone), null)?.let { IdentityKey(decode(it)) }
+
     /** Marks [phone]'s current key as checked in person. Clearing removes the mark. */
     @Synchronized
     fun setVerified(phone: String, verified: Boolean) {

@@ -73,6 +73,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Phone
+import androidx.compose.material.icons.automirrored.outlined.PhoneMissed
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.filled.Error as ErrorIcon
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -112,6 +114,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.relay.data.MISSED_CALL_TEXT
 import app.relay.data.MessagePreview
 import app.relay.data.ReactionChip
 import app.relay.ui.common.InitialsAvatar
@@ -140,7 +143,10 @@ import kotlinx.coroutines.launch
 
 enum class ConversationState { Loading, Empty, Populated, Offline }
 
-/** One row of the thread: the encryption note, a day label, the "unread messages" line, a message bubble, or the typing indicator. */
+/**
+ * One row of the thread: the encryption note, a day label, the "unread messages" line, a message bubble, a line about
+ * a call, or the typing indicator.
+ */
 private sealed interface ThreadRow {
     val key: String
 
@@ -159,6 +165,10 @@ private sealed interface ThreadRow {
     // The key is the message's own key, not its server id, so a message keeps its row when the server numbers it.
     class Bubble(val message: MessagePreview, val first: Boolean, val last: Boolean) : ThreadRow {
         override val key = "msg-${message.key}"
+    }
+
+    class Call(val message: MessagePreview) : ThreadRow {
+        override val key = "call-${message.key}"
     }
 
     class Unread(val count: Int) : ThreadRow {
@@ -183,7 +193,8 @@ private class Followed {
 /**
  * One conversation. Loading, empty, populated and offline states; failed sends; typing; reactions.
  * A long press (or a double tap for the heart) opens the reactions. Tapping a reaction chip toggles it.
- * [reactable] is false in group chats, where messages are not end-to-end encrypted yet.
+ * [reactable] is false in group chats, where messages are not end-to-end encrypted yet. [onCall] is null there, since
+ * only one-to-one chats have calls.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -200,6 +211,7 @@ fun ConversationScreen(
     keyChanged: Boolean,
     reactable: Boolean,
     onBack: () -> Unit,
+    onCall: (() -> Unit)?,
     onOpenSecurity: () -> Unit,
     onTyping: () -> Unit,
     onSend: (String, Long?) -> Unit,
@@ -304,6 +316,11 @@ fun ConversationScreen(
                         }
                     }
                 },
+                actions = {
+                    if (onCall != null) {
+                        RelayIconButton(Icons.Outlined.Phone, contentDescription = "Call $contactName", onClick = onCall)
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Background),
             )
         },
@@ -376,6 +393,7 @@ fun ConversationScreen(
                                     )
                                     is ThreadRow.Day -> DateSeparator(row.label)
                                     is ThreadRow.Unread -> UnreadSeparator(row.count)
+                                    is ThreadRow.Call -> CallLine(row.message)
                                     is ThreadRow.Bubble -> {
                                         // Reactions and replies need a delivered message; until then the options button is faded.
                                         val canReply = reactable && row.message.id > 0 && !row.message.failed
@@ -460,7 +478,7 @@ private const val SKELETON_DELAY_MS = 200L
 
 /**
  * Turns messages into rows, oldest first: a day label where the day changes, a line above the first [unread] message,
- * and bubbles grouped by sender and day.
+ * and bubbles grouped by sender and day. A note or a call line breaks a group.
  */
 private fun buildRows(
     messages: List<MessagePreview>,
@@ -478,10 +496,14 @@ private fun buildRows(
         if (day != null && day != previousDay) rows += ThreadRow.Day(dayLabel(day))
         if (unread != null && message.id == unread.firstId) rows += ThreadRow.Unread(unread.count)
         val groupedWithPrevious = previous != null && previous.outgoing == message.outgoing &&
-            !previous.keyChangeNote && day == previousDay && message.id != unread?.firstId
+            !previous.keyChangeNote && !previous.callNote && day == previousDay && message.id != unread?.firstId
         val groupedWithNext = next != null && next.outgoing == message.outgoing &&
-            !next.keyChangeNote && dayOf(next.sentAt) == day && next.id != unread?.firstId
-        rows += if (message.keyChangeNote) ThreadRow.KeyChanged(message.key, message.keyChangeSelf) else ThreadRow.Bubble(message, first = !groupedWithPrevious, last = !groupedWithNext)
+            !next.keyChangeNote && !next.callNote && dayOf(next.sentAt) == day && next.id != unread?.firstId
+        rows += when {
+            message.keyChangeNote -> ThreadRow.KeyChanged(message.key, message.keyChangeSelf)
+            message.callNote -> ThreadRow.Call(message)
+            else -> ThreadRow.Bubble(message, first = !groupedWithPrevious, last = !groupedWithNext)
+        }
     }
     if (typing) rows += ThreadRow.Typing
     return rows
@@ -568,6 +590,33 @@ private fun UnreadSeparator(count: Int) {
                 .padding(horizontal = 12.dp, vertical = 4.dp),
         )
         Box(Modifier.weight(1f).height(1.dp).background(Border))
+    }
+}
+
+/** A voice call in the thread. It is not a message: it has no gestures, so it cannot be replied or reacted to. */
+@Composable
+private fun CallLine(message: MessagePreview) {
+    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+        Row(
+            modifier = Modifier
+                // Read out as one item.
+                .semantics(mergeDescendants = true) {}
+                .background(Surface, CircleShape)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (message.text == MISSED_CALL_TEXT) Icons.AutoMirrored.Outlined.PhoneMissed else Icons.Outlined.Phone,
+                // "No answer" and "Declined" do not say on their own that they are about a call.
+                contentDescription = if ("call" in message.text) null else "Voice call",
+                tint = TextMuted,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(message.text, color = TextMuted, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.width(8.dp))
+            Text(message.time, color = TextMuted, fontSize = 12.sp, lineHeight = 16.sp)
+        }
     }
 }
 

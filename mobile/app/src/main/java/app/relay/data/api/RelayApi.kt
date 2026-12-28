@@ -2,6 +2,7 @@ package app.relay.data.api
 
 import android.util.Base64
 import app.relay.BuildConfig
+import app.relay.call.IceServer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -184,6 +185,11 @@ class RelayApi(
         request("POST", "devices/", JSONObject().put("model", model))
     }
 
+    /** Stores the token that wakes this phone for a call. An empty one only says that this app can take calls. */
+    fun uploadPushToken(token: String) {
+        request("PUT", "push-token/", JSONObject().put("token", token))
+    }
+
     /** Publishes (or replaces) this phone's identity, signed pre-key and Kyber pre-key. */
     fun uploadIdentity(upload: ApiIdentityUpload) {
         val body = JSONObject()
@@ -239,6 +245,20 @@ class RelayApi(
     fun typingNames(conversationId: Long): List<String> {
         val array = JSONObject(request("GET", "conversations/$conversationId/typing/")).getJSONArray("typing")
         return List(array.length()) { array.getJSONObject(it).getString("name") }
+    }
+
+    /** The STUN and TURN servers for a call. The login is temporary. Empty when the server has none. */
+    fun iceServers(): List<IceServer> {
+        val array = JSONObject(request("GET", "calls/ice/")).getJSONArray("ice_servers")
+        return List(array.length()) { index ->
+            val server = array.getJSONObject(index)
+            val urls = server.getJSONArray("urls")
+            IceServer(
+                urls = List(urls.length()) { urls.getString(it) },
+                username = server.getString("username"),
+                credential = server.getString("credential"),
+            )
+        }
     }
 
     private fun signedPreKeyJson(key: ApiSignedPreKey): JSONObject = JSONObject()

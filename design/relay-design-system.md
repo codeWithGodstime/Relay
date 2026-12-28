@@ -75,6 +75,8 @@ Dark mode is optional. If it is included, it covers Chats and Conversation only.
 | **Banner** | Full width, 40px. `warning` for connecting or offline, `error` for failures. |
 | **Toast** | Dark `text` background, white label, bottom, auto-dismiss after 3s. |
 | **Bottom sheet** | White, 16 top radius, drag handle. Used for attachments and message actions. |
+| **Call button** | Outline phone icon in the top bar's right-side actions, 24px, 48px touch target. Shown only in one-to-one chats. |
+| **Call controls** | A row of round icon buttons, 64px, with a 48px minimum: mute, end call, and speaker. With a headset, the third button is Audio output and opens a list. End call uses `error`. Answer (`primary`) and Decline (`error`) are the primary button shape, side by side. |
 
 ## 4. Screens (MVP)
 
@@ -90,8 +92,13 @@ Dark mode is optional. If it is included, it covers Chats and Conversation only.
 | 8 | Conversation | Send and read messages | Loading older messages, empty thread, typing indicator, send failed, offline |
 | 9 | Settings | Profile, delete account | Default |
 | 10 | Error, full screen | Load failure with retry | Error |
+| 11 | Calling | Outgoing voice call: avatar, name, status line, mute, end, speaker | Calling..., Ringing..., Connecting..., On hold (with Resume), ended with a reason (No answer, On another call, Declined, Can't reach Relay. Check your connection., Couldn't connect. Try again.), Microphone refused (a dialog with Open settings before the call starts) |
+| 12 | Incoming call | Answer or decline a call, full screen over the lock screen when locked. Never opens chats | Status line "Relay voice call" while it rings, system microphone prompt, Connecting..., Microphone refused ("Relay needs the microphone for calls. Allow it in settings." with Open settings, ends as "Call declined"), Call ended. No missed-call text here: the chat gets "Missed voice call" |
+| 13 | In call | Talk, with a timer and "Encrypted end to end" under the status line. Leaving keeps the call going | Connecting..., timer, Reconnecting..., On hold (in place of the status or timer, with a Resume button above the controls), Call ended, Call ended. The connection was lost., Couldn't use the microphone. Try again. Muted shows on the mute button only, not as text |
 
 Log in reuses screens 2, 3, and 4. Screen 5 appears only for new accounts.
+
+Screens 11 to 13 are the voice call screens. They are not in the Stitch prompt in section 7.
 
 ## 5. Flows
 

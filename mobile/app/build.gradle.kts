@@ -132,8 +132,14 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.activity.compose)
+    // NotificationCompat's call style.
+    implementation(libs.androidx.core.ktx)
+    // Calls in Android's telecom system, for headset and car buttons and the audio routes.
+    implementation(libs.androidx.core.telecom)
     // WebSocket client for real-time events. java.net.http is not available below API 33.
     implementation(libs.okhttp)
+    // Voice calls. Its 64-bit native libraries are 16 KB aligned.
+    implementation(libs.webrtc)
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 

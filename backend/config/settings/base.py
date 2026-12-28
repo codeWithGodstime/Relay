@@ -12,6 +12,19 @@ TEST_OTP_CODE = os.environ.get("RELAY_TEST_OTP_CODE", "").strip()
 if TEST_OTP_CODE and not re.fullmatch(r"\d{6}", TEST_OTP_CODE):
     raise ImproperlyConfigured("RELAY_TEST_OTP_CODE must be exactly 6 digits.")
 
+# TURN server for calls (see docs/turn-setup.md). TURN_HOST is the server name on its certificate. TURN_SECRET is the
+# shared secret that coturn's static-auth-secret must match. Set both or neither. Never commit the secret.
+TURN_HOST = os.environ.get("RELAY_TURN_HOST", "").strip()
+TURN_SECRET = os.environ.get("RELAY_TURN_SECRET", "").strip()
+if bool(TURN_HOST) != bool(TURN_SECRET):
+    raise ImproperlyConfigured("Set both RELAY_TURN_HOST and RELAY_TURN_SECRET, or neither.")
+
+# Firebase service account file, for the push that wakes a closed app for a call. Leave it unset to send no pushes.
+# Never commit the file.
+FIREBASE_CREDENTIALS = os.environ.get("RELAY_FIREBASE_CREDENTIALS", "").strip()
+if FIREBASE_CREDENTIALS and not Path(FIREBASE_CREDENTIALS).is_file():
+    raise ImproperlyConfigured("RELAY_FIREBASE_CREDENTIALS must be the path of the service account file.")
+
 INSTALLED_APPS = [
     # daphne must come first so `runserver` serves HTTP and WebSockets over ASGI.
     "daphne",
