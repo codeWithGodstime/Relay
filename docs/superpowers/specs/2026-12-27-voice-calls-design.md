@@ -88,7 +88,8 @@ Each phone decides for itself:
 - The other person is saved in this phone's address book: connect directly when possible, else through TURN.
 - Not saved, or no contacts permission: TURN only, so the other person never learns this phone's IP address.
 
-The called phone gathers no network addresses until the user answers, so ringing reveals nothing.
+The called phone looks up its own addresses while it rings, from the STUN and TURN server only, so that an answered call
+connects sooner. It sends the caller nothing about them until the user answers, so ringing reveals nothing to the caller.
 
 ### 4.3 Call events on the existing WebSocket
 

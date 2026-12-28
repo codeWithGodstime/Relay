@@ -261,7 +261,9 @@ Setup events, sent as the `call` request with `conversation_id`, `call_id` (a UU
   swap the fingerprint and listen in. There is no unencrypted fallback: if encryption fails, the call does not start.
 - **Direct or relayed.** A contact saved in this phone's address book may connect directly, using STUN and TURN.
   Anyone else (not saved, or no contacts permission) gets relay (TURN) addresses only, and the SDP carries only those, so the
-  other person never sees this phone's address. The called phone gathers no addresses until the user answers.
+  other person never sees this phone's address. The called phone looks its own addresses up while it rings, from the
+  STUN and TURN server only, so that an answered call connects sooner. It sends the caller none of them, and does not
+  use the caller's, until the user answers.
 - **Audio.** Opus with `cbr=1`, `usedtx=0`, FEC on, and `maxaveragebitrate=24000` (about 24 kbps), set in both the
   offer and the answer. A constant rate keeps packet sizes from showing when someone speaks.
 - **Limits.** Ringing lasts 45 seconds on the phone and 60 seconds on the server, which is only a backup for a caller

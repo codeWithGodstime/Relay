@@ -39,11 +39,15 @@ import org.webrtc.audio.JavaAudioDeviceModule
  * Every description, this phone's and the other one's, goes through [withCallAudio].
  *
  * With [relayOnly] only relay (TURN) addresses are gathered, reported or written into an offer or answer.
+ *
+ * With [gatherEarly] this phone's addresses are looked up from the start, so that they are ready when the call is
+ * answered. They stay in here, and nothing is sent to the other phone, until [acceptOffer].
  */
 class CallPeer(
     context: Context,
     iceServers: List<IceServer>,
     private val relayOnly: Boolean,
+    gatherEarly: Boolean,
     private val listener: Listener,
 ) {
     interface Listener {
@@ -126,6 +130,8 @@ class CallPeer(
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            // One is enough: with one audio track there is one transport.
+            iceCandidatePoolSize = if (gatherEarly) 1 else 0
             iceTransportsType =
                 if (relayOnly) PeerConnection.IceTransportsType.RELAY else PeerConnection.IceTransportsType.ALL
         }

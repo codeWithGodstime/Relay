@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.SystemClock
+import android.util.Log
 import app.relay.crypto.E2eeException
 import app.relay.data.MISSED_CALL_TEXT
 import app.relay.data.OpenedCall
@@ -93,6 +94,9 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         var visible = outgoing
         var peer: CallPeer? = null
 
+        /** The offer or answer is being made, or was. For an incoming call [peer] is there before that. */
+        var negotiating = false
+
         /** True until the address book was asked, so that a saved contact's number never flashes up. */
         var saved = true
 
@@ -127,7 +131,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         var sent = 0
         val received = HashSet<Int>()
 
-        /** The caller's addresses that came before [peer] was made. */
+        /** The other phone's addresses that came before [peer] was made. */
         val earlyCandidates = ArrayList<JSONArray>()
         val timers = HashMap<String, Job>()
 
@@ -356,27 +360,27 @@ class CallManager(context: Context, private val repo: RelayRepository) {
     }
 
     /**
-     * Makes the [CallPeer] and the offer or answer, once everything for that is here. For an incoming call that is not
-     * before the user answered, so ringing reveals no network address.
+     * Makes the [CallPeer] and the offer or answer, once everything for that is here. An incoming call gets its peer
+     * while it rings, because starting WebRTC and logging in to the TURN server take time that would otherwise come
+     * after the answer. Until the user answers, the peer is not given the offer and sends the caller nothing, so
+     * ringing reveals no network address to them.
      */
     private suspend fun startPeer(call: Call) {
         val servers = call.iceServers ?: return
         val relayOnly = call.relayOnly ?: return
-        if (call.peer != null || (!call.outgoing && !call.answered)) return
+        if (call.negotiating) return
+        val ringingHere = !call.outgoing && !call.answered
         if (relayOnly && servers.none { server -> server.urls.any { it.startsWith("turn") } }) {
-            finish(call, "Calls aren't available right now.", "ended")
+            if (!ringingHere) finish(call, "Calls aren't available right now.", "ended")
             return
         }
-        val peer = withContext(Dispatchers.Main) {
-            CallPeer(context, servers, relayOnly, listener(call)).also {
-                call.peer = it
-                it.setMuted(call.muted)
-                it.setHeld(call.held)
-                call.earlyCandidates.forEach(it::addCandidates)
-                call.earlyCandidates.clear()
-            }
+        if (ringingHere) {
+            // Only a head start: when it fails, answering tries again.
+            quietly { makePeer(call, servers, relayOnly) }
+            return
         }
-        watchNetwork(call)
+        call.negotiating = true
+        val peer = makePeer(call, servers, relayOnly)
         if (call.outgoing) {
             val sdp = negotiate { peer.createOffer() }
             send(call, "offer", JSONObject().put("sdp", sdp))
@@ -384,6 +388,21 @@ class CallManager(context: Context, private val repo: RelayRepository) {
             val sdp = negotiate { peer.acceptOffer(call.offerSdp) }
             send(call, "answer", JSONObject().put("sdp", sdp))
         }
+    }
+
+    /** The call's [CallPeer], made now if there is none yet. */
+    private suspend fun makePeer(call: Call, servers: List<IceServer>, relayOnly: Boolean): CallPeer {
+        val peer = call.peer ?: withContext(Dispatchers.Main) {
+            CallPeer(context, servers, relayOnly, gatherEarly = !call.outgoing, listener(call)).also {
+                call.peer = it
+                it.setMuted(call.muted)
+                it.setHeld(call.held)
+                call.earlyCandidates.forEach(it::addCandidates)
+                call.earlyCandidates.clear()
+            }
+        }
+        if (call.networkCallback == null) watchNetwork(call)
+        return peer
     }
 
     private suspend fun <T> negotiate(step: suspend () -> T): T = withTimeout(NEGOTIATE_MS) { step() }
@@ -444,7 +463,11 @@ class CallManager(context: Context, private val repo: RelayRepository) {
         cancel(call, "connect")
         cancel(call, "lost")
         cancel(call, "restart")
-        if (call.connectedAt == null) call.connectedAt = SystemClock.elapsedRealtime()
+        if (call.connectedAt == null) {
+            val now = SystemClock.elapsedRealtime()
+            call.connectedAt = now
+            Log.d(TAG, "Audio connected ${now - call.connectingSince} ms after the answer")
+        }
         call.phase = CallPhase.Active
         publish()
     }
@@ -900,6 +923,7 @@ class CallManager(context: Context, private val repo: RelayRepository) {
     }
 
     private companion object {
+        const val TAG = "RelayCall"
         const val RING_MS = 45_000L
         const val CONNECT_MS = 30_000L
 
